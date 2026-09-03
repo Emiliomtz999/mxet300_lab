@@ -1,3 +1,7 @@
 # mxet300_lab
-Repository for work done in MXET300 Lab
-https://github.com/Emiliomtz999/mxet300_lab.git
+Howdy!
+
+Fall 2026, Section 505 Team 27
+
+Team members:
+John Lindemann, Jose Emilio Martinez
