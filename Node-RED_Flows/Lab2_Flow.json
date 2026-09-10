@@ -1,0 +1,178 @@
+[
+    {
+        "id": "120c54d4ff7daba2",
+        "type": "tab",
+        "label": "Flow 1",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
+        "id": "b77f486ba3380ee8",
+        "type": "file in",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "filename": "/tmp/volsend.txt",
+        "filenameType": "str",
+        "format": "utf8",
+        "chunk": false,
+        "sendError": false,
+        "encoding": "none",
+        "allProps": false,
+        "x": 540,
+        "y": 320,
+        "wires": [
+            [
+                "948d0172eca28766",
+                "995674fdec639418",
+                "ab2f4cd6ce188151"
+            ]
+        ]
+    },
+    {
+        "id": "948d0172eca28766",
+        "type": "ui_gauge",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "group": "493406b7d53fa0eb",
+        "order": 0,
+        "width": 0,
+        "height": 0,
+        "gtype": "gage",
+        "title": "Battery Voltage",
+        "label": "V",
+        "format": "{{value}}",
+        "min": 0,
+        "max": "13",
+        "colors": [
+            "#00b500",
+            "#e6e600",
+            "#ca3838"
+        ],
+        "seg1": "",
+        "seg2": "",
+        "diff": false,
+        "className": "",
+        "x": 760,
+        "y": 280,
+        "wires": []
+    },
+    {
+        "id": "995674fdec639418",
+        "type": "ui_chart",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "group": "493406b7d53fa0eb",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "label": "Battery Voltage",
+        "chartType": "line",
+        "legend": "false",
+        "xformat": "HH:mm:ss",
+        "interpolate": "linear",
+        "nodata": "",
+        "dot": false,
+        "ymin": "10",
+        "ymax": "13",
+        "removeOlder": "1",
+        "removeOlderPoints": "",
+        "removeOlderUnit": "60",
+        "cutout": 0,
+        "useOneColor": false,
+        "useUTC": false,
+        "colors": [
+            "#1f77b4",
+            "#aec7e8",
+            "#ff7f0e",
+            "#2ca02c",
+            "#98df8a",
+            "#d62728",
+            "#ff9896",
+            "#9467bd",
+            "#c5b0d5"
+        ],
+        "outputs": 1,
+        "useDifferentColor": false,
+        "className": "",
+        "x": 760,
+        "y": 380,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "339d86ce86a73603",
+        "type": "inject",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 330,
+        "y": 320,
+        "wires": [
+            [
+                "b77f486ba3380ee8"
+            ]
+        ]
+    },
+    {
+        "id": "ab2f4cd6ce188151",
+        "type": "debug",
+        "z": "120c54d4ff7daba2",
+        "name": "debug 1",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 720,
+        "y": 180,
+        "wires": []
+    },
+    {
+        "id": "493406b7d53fa0eb",
+        "type": "ui_group",
+        "name": "Battery",
+        "tab": "69e6c30263d0f167",
+        "order": 1,
+        "disp": true,
+        "width": 6,
+        "collapse": false,
+        "className": ""
+    },
+    {
+        "id": "69e6c30263d0f167",
+        "type": "ui_tab",
+        "name": "Lab2",
+        "icon": "dashboard",
+        "order": 1,
+        "disabled": false,
+        "hidden": false
+    },
+    {
+        "id": "d66694cda99971a7",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "node-red-dashboard": "3.6.6"
+        }
+    }
+]
