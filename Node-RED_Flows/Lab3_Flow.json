@@ -1,0 +1,157 @@
+[
+    {
+        "id": "120c54d4ff7daba2",
+        "type": "tab",
+        "label": "Flow 1",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
+        "id": "b77f486ba3380ee8",
+        "type": "file in",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "filename": "/tmp/heading.txt",
+        "filenameType": "str",
+        "format": "utf8",
+        "chunk": false,
+        "sendError": false,
+        "encoding": "none",
+        "allProps": false,
+        "x": 540,
+        "y": 320,
+        "wires": [
+            [
+                "948d0172eca28766"
+            ]
+        ]
+    },
+    {
+        "id": "948d0172eca28766",
+        "type": "ui_gauge",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "group": "883cce93511edff0",
+        "order": 0,
+        "width": 0,
+        "height": 0,
+        "gtype": "compass",
+        "title": "Compass Readings",
+        "label": "Degrees",
+        "format": "{{value}}",
+        "min": "-180",
+        "max": "180",
+        "colors": [
+            "#00b500",
+            "#e6e600",
+            "#ca3838"
+        ],
+        "seg1": "",
+        "seg2": "",
+        "diff": false,
+        "className": "",
+        "x": 770,
+        "y": 280,
+        "wires": []
+    },
+    {
+        "id": "339d86ce86a73603",
+        "type": "inject",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 330,
+        "y": 320,
+        "wires": [
+            [
+                "b77f486ba3380ee8",
+                "95a1a9e23b2d9a71"
+            ]
+        ]
+    },
+    {
+        "id": "95a1a9e23b2d9a71",
+        "type": "file in",
+        "z": "120c54d4ff7daba2",
+        "name": "",
+        "filename": "/tmp/carddirec.txt",
+        "filenameType": "str",
+        "format": "utf8",
+        "chunk": false,
+        "sendError": false,
+        "encoding": "none",
+        "allProps": false,
+        "x": 550,
+        "y": 380,
+        "wires": [
+            [
+                "bbd009712fb24e17"
+            ]
+        ]
+    },
+    {
+        "id": "bbd009712fb24e17",
+        "type": "ui_text",
+        "z": "120c54d4ff7daba2",
+        "group": "883cce93511edff0",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "name": "",
+        "label": "Direction",
+        "format": "{{msg.payload}}",
+        "layout": "col-center",
+        "className": "",
+        "style": false,
+        "font": "",
+        "fontSize": 16,
+        "color": "#000000",
+        "x": 800,
+        "y": 380,
+        "wires": []
+    },
+    {
+        "id": "883cce93511edff0",
+        "type": "ui_group",
+        "name": "Compass",
+        "tab": "89cd014e24f94635",
+        "order": 1,
+        "disp": true,
+        "width": 6,
+        "collapse": false,
+        "className": ""
+    },
+    {
+        "id": "89cd014e24f94635",
+        "type": "ui_tab",
+        "name": "Lab3",
+        "icon": "dashboard",
+        "order": 2,
+        "disabled": false,
+        "hidden": false
+    },
+    {
+        "id": "e69ca8d4ea2d712e",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "node-red-dashboard": "3.6.6"
+        }
+    }
+]
