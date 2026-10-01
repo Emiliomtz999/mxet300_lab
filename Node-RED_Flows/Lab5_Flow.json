@@ -1,0 +1,34 @@
+[
+    {
+        "id": "519f7249d412d6bf",
+        "type": "inject",
+        "z": "84a55df0c72003d2",
+        "name": "",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "0.2",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 250,
+        "y": 460,
+        "wires": [
+            [
+                "6091dc2eb5c83b4e",
+                "0c818c5b22b859aa",
+                "ced79f40cdf7e7ac",
+                "6d3653676bb4c887"
+            ]
+        ]
+    }
+]
