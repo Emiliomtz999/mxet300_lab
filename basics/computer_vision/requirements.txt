@@ -1,0 +1,4 @@
+# Use in an isolated environment when OpenCV is not already available.
+# GUI build supports --show and tune_color.py. Do not install multiple cv2 packages together.
+numpy>=1.23,<3
+opencv-contrib-python==4.11.0.86
