@@ -3,7 +3,7 @@ import time
 import L1_lidar
 import L2_obstacle_avoid as oa
 
-DRIVE = False          # flip to True only after the printed values look right
+DRIVE = True          # flip to True only after the printed values look right
 GOAL_HEADING = 0.0     # deg, 0 = straight ahead
 
 lidar = L1_lidar.Lidar()
