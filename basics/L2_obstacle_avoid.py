@@ -15,7 +15,7 @@ import L2_speed_control as sc
 
 # ---------------- CONFIG (tune these) ----------------
 NUM_POINTS    = 108      # points returned by Lidar.get()
-ANGLE_SIGN    = 1.0      # set to -1.0 if left/right come out swapped in the test
+ANGLE_SIGN    = -1.0      # set to -1.0 if left/right come out swapped in the test
 MOUNT_OFFSET  = 0.0      # deg: lidar zero vs robot front, if mounted rotated
 HALF_WIDTH    = 0.25     # m: half robot width. MEASURE (wheelbase is 0.402 m + wheel thickness, + gripper if wider)
 MARGIN        = 0.10     # m: extra side buffer (people -> keep generous)
