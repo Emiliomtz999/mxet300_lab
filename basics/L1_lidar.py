@@ -163,7 +163,8 @@ class Lidar():
             
         # Combine the distance and angle data into a single array
         data = np.zeros((num_points, 2))
-        partitioned_distances = np.array_split(self.ds, num_points)
+        ds = np.where(self.ds > 0.016, self.ds, np.inf)   # a "no return" 0 must not win the min
+        partitioned_distances = np.array_split(ds, num_points)
         partitioned_angles = np.array_split(self.angles, num_points)
         for idx in range(num_points):
             min_idx = np.argmin(partitioned_distances[idx])
