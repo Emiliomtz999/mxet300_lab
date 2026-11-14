@@ -6,9 +6,6 @@ import L2_kinematics as kin
 R = kin.R          # wheel radius
 L = kin.L          # half wheelbase
 
-SIGN_L = -1    # left encoder counts backwards when driving forward
-SIGN_R = 1
-
 x, y, theta = 0.0, 0.0, 0.0   # m, m, rad. theta 0 = +x axis, + = CCW (left)
 _prev = None
 
@@ -28,8 +25,8 @@ def update():
         return x, y, theta
     wheel_deg = kin.phiTravels(_prev, now)     # [left, right] wheel travel (deg), handles wrap
     _prev = now
-    dl = SIGN_L * math.radians(wheel_deg[0]) * R
-    dr = SIGN_R * math.radians(wheel_deg[1]) * R
+    dl = L * math.radians(wheel_deg[0]) * R
+    dr = R * math.radians(wheel_deg[1]) * R
     if abs(dl) > 0.1 or abs(dr) > 0.1:         # failed I2C read / glitch -> skip this step
         return x, y, theta
     ds = (dl + dr) / 2
