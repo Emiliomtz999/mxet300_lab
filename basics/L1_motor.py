@@ -1,55 +1,122 @@
-# Motors Program for SCUTTLE running RasPi
-# This example sends commands to two motors on the appropriate pins for H-bridge
-# For pin mapping, see Wiring Guide Pi on the SCUTTLE webpage.
-# Last update: 2020.11 with improved PWM method
+"""SCUTTLE motor outputs with deferred GPIO setup and explicit cleanup.
 
-# Import external libraries
-import gpiozero                             # used for PWM outputs
-from gpiozero import PWMOutputDevice as pwm # for driving motors, LEDs, etc
-import time                                 # for keeping time
-import numpy as np                          # for handling arrays
+Preserves the uploaded BCM pins, 150 Hz PWM, channel ordering and PWM formula.
+sendLeft/sendRight accept normalized effort in [-1, 1], NOT wheel rad/s.
+L2_speed_control.driveOpenLoop performs the wheel-speed-to-effort conversion.
+"""
+import atexit
+import math
+import numpy as np
 
-frq = 150                                   # motor driving frequency
-# Broadcom (BCM) pin numbering for RasPi is as follows: PHYSICAL:       NAME:
-left_chA  = pwm(17, frequency=frq,initial_value=0)     # PIN 11        GPIO17
-left_chB  = pwm(18, frequency=frq,initial_value=0)     # PIN 12        GPIO18
-right_chA = pwm(22, frequency=frq,initial_value=0)     # PIN 15        GPIO22
-right_chB = pwm(23, frequency=frq,initial_value=0)     # PIN 16        GPIO23
+frq = 150
+left_chA = left_chB = right_chA = right_chB = None
+_PIN_NAMES = (("left_chA", 17), ("left_chB", 18),
+              ("right_chA", 22), ("right_chB", 23))
+_ready = False
 
-def computePWM(speed):              # take an argument in range [-1,1]
+
+def initialize():
+    """Claim all four pins at zero output, only when explicitly needed.
+
+    On partial failure, attempt to zero and close every successfully created
+    output. The standalone runner also closes its process GPIO factory.
+    """
+    global _ready
+    if _ready:
+        return
+    from gpiozero import PWMOutputDevice
+    try:
+        for name, pin in _PIN_NAMES:
+            globals()[name] = PWMOutputDevice(pin, frequency=frq, initial_value=0)
+        _ready = True
+    except BaseException as exc:
+        try:
+            close()
+        except Exception as cleanup_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(f"Motor initialization cleanup: {cleanup_error}")
+        raise
+
+
+def computePWM(speed):
+    """The original complementary-PWM conversion, with input validation."""
+    speed = float(speed)
+    if not math.isfinite(speed) or not -1 <= speed <= 1:
+        raise ValueError("Motor effort must be a finite value between -1 and 1")
     if speed == 0:
-        x = np.array([0,0])         # set all PWM to zero
-    else:
-        x = speed + 1.0             # change the range to [0,2]
-        chA = 0.5 * x               # channel A sweeps low to high
-        chB = 1 - (0.5 * x)         # channel B sweeps high to low
-        x = np.array([chA, chB])    # store values to an array
-        x = np.round(x,2)           # round the values
-    return(x)
+        return np.array([0.0, 0.0])
+    channel_a = 0.5 * (speed + 1.0)
+    return np.round(np.array([channel_a, 1.0 - channel_a]), 2)
 
-def sendLeft(mySpeed):          # takes at least 0.3 ms
-    myPWM = computePWM(mySpeed)
-    left_chB.value = myPWM[0]
-    left_chA.value = myPWM[1]
 
-def sendRight(mySpeed):         # takes at least 0.3 ms
-    myPWM = computePWM(mySpeed)
-    right_chB.value = myPWM[0]
-    right_chA.value = myPWM[1]
+def _send(speed, channel_b_name, channel_a_name):
+    pwm = computePWM(speed)
+    # A stop before startup must not initialize the hardware.
+    if not _ready and float(speed) == 0:
+        return
+    initialize()
+    try:
+        globals()[channel_b_name].value = pwm[0]
+        globals()[channel_a_name].value = pwm[1]
+    except BaseException as exc:
+        try:
+            stop()
+        except Exception as stop_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(f"Motor write failure cleanup: {stop_error}")
+        raise
 
-# THIS LOOP ONLY RUNS IF THE PROGRAM IS CALLED DIRECTLY
+
+def sendLeft(mySpeed):
+    _send(mySpeed, "left_chB", "left_chA")
+
+
+def sendRight(mySpeed):
+    _send(mySpeed, "right_chB", "right_chA")
+
+
+def stop():
+    """Try to zero ALL allocated outputs, even if one output write fails."""
+    errors = []
+    for name, _ in _PIN_NAMES:
+        device = globals()[name]
+        if device is not None:
+            try:
+                device.value = 0
+            except Exception as exc:
+                errors.append(f"{name}: {exc}")
+    if errors:
+        raise RuntimeError("Motor stop failed: " + "; ".join(errors))
+
+
+def close():
+    """Zero and close motor devices without initializing any new device.
+
+    This does not close a shared gpiozero factory. The standalone avoidance
+    runner closes that process-wide factory after all device cleanup.
+    """
+    global _ready
+    errors = []
+    try:
+        stop()
+    except Exception as exc:
+        errors.append(str(exc))
+    for name, _ in _PIN_NAMES:
+        device = globals()[name]
+        if device is not None:
+            try:
+                device.close()
+            except Exception as exc:
+                errors.append(f"{name} close: {exc}")
+            finally:
+                globals()[name] = None
+    _ready = False
+    if errors:
+        raise RuntimeError("Motor cleanup failed: " + "; ".join(errors))
+
+
+atexit.register(close)
+
+
 if __name__ == "__main__":
-    myRate = 0.
-    while(1):
-        print("motors.py: driving fwd")
-        sendLeft(0.8)
-        sendRight(0.8)
-        time.sleep(4)                       # run fwd for 4 seconds
-        print("motors.py: driving reverse")
-        sendLeft(-0.8)
-        sendRight(-0.8)
-        time.sleep(4)                       # run reverse for 4 seconds
-        print("stopping motors 4 seconds")
-        sendLeft(0)
-        sendRight(0)
-        time.sleep(4)
+    print("No motor motion started. Use L3_avoid_test.py --drive for the timed test.")
