@@ -2,7 +2,7 @@
 #The encoders are used to keep track of SCUTTLE's position (x, y) and heading (theta), and the heading to the next point is corrected every loop, so SCUTTLE stays on the path between the points.
 #The LIDAR checks the path in front of SCUTTLE. SCUTTLE stops when something is too close (like a person walking by) and steers around an obstacle that stays in the way.
 #RUN THIS FIRST: sudo ip addr add 192.168.6.2/24 dev eth0
-#then: python3 L3_delivery_path.py
+#then: python3 L3_delivery_path.py hi
 
 import numpy as np
 import time
