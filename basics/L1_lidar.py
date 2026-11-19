@@ -1,253 +1,229 @@
+"""SICK TiM561 CoLa-A reader with scan age and bounded shutdown.
+
+Public API: connect(), run(), get(num_points=108), kill(thread=None).
+get_snapshot() additionally supplies receive time, sequence and reader errors.
+Distances are metres; angles are degrees about the sensor's forward axis.
 """
-This script establishes a connection with a SICK TiM561-2050101 LiDAR sensor, then collects and processes the incoming data.
-The LiDAR sensor is interfaced over a network socket. The data received from the sensor is in the form of datagrams which are
-then decoded into a usable form.
-
-The script uses threading to handle data collection and processing concurrently. The main thread of execution connects to 
-the LiDAR sensor and starts a secondary thread that is responsible for continuously processing the incoming data.
-
-Processing of data involves cleaning the raw data based on distance and viewing angle. The 'clean_datagram_by_distance' 
-function filters out data points that are outside of a certain range of distances from the sensor. This is done to focus on 
-objects that are within a specific range and eliminate potential noise from the data.
-
-The 'clean_datagram_by_angle' function, on the other hand, filters out data points that are outside of a specific viewing 
-angle from the sensor. This function allows the script to focus on objects that are in front of the sensor, effectively 
-limiting the field of view.
-
-Once the data is cleaned, it is stored in a variable, and can be retrieved by calling the 'get' function. This way, other 
-parts of a larger system could access the LiDAR data while it is being continuously updated in the background.
-
-The main loop in the script continuously retrieves and prints the cleaned LiDAR data. The secondary thread can be stopped 
-by calling the 'kill' function which sets a flag to stop the loop in the 'run' method.
-
-This script is intended to be used as a module in a larger system, such as a robotic or an autonomous vehicle system where 
-LiDAR sensors are used for object detection or navigation purposes.
-"""
-
+import math
 import socket
-import numpy as np
-from threading import Thread
+import struct
+import threading
 import time
-import collections
 
-# The SICK TiM561-2050101 sensor has the following IP. 
-SENSOR_IP = "192.168.6.235"
+import numpy as np
 
-# Defines a named tuple that can hold datagram information from a SICK TiM561-2050101 Lidar device.
-Sick561Datagram = collections.namedtuple("sick561_datagram", ["TypeOfCommand", "Command", "VersionNumber",
-                                                               "DeviceNumber", "SerialNumber", "DeviceStatus1",
-                                                               "DeviceStatus2", "TelegramCounter", "ScanCounter",
-                                                               "TimeSinceStartup", "TimeOfTransmission", 
-                                                               "InputStatus1", "InputStatus2", "OutputStatus1",
-                                                               "OutputStatus2", "ScanningFrequency", 
-                                                               "MeasurementFrequency", "NumberOfEncoders",
-                                                               "NumberOf16bitChannels", "MeasuredDataContents",
-                                                               "ScalingFactor", "ScalingOffset", "StartingAngle",
-                                                               "AngularStepWidth", "NumberOfData", "Data"])
-                                                              
-# Helper function to read bytes from a socket one at a time.
-def bytes_from_socket(socket):
-    while True:
-        data = socket.recv(256)
-        for byte in data:
-            yield bytes([byte])
-
-# Helper function to read datagrams from a socket. Datagrams are defined as byte sequences starting with STX and ending with ETX.
-def datagrams_from_socket(socket):
-    STX = b'\x02'
-    ETX = b'\x03'
-
-    byte_generator = bytes_from_socket(socket)
-
-    while True:
-        datagram = b''
-        # Consume bytes until STX
-        for byte in byte_generator:
-            if byte == STX:
-                break
-
-        # Consume bytes until ETX, storing them in datagram
-        for byte in byte_generator:
-            if byte == ETX:
-                break
-            datagram += byte
-        yield datagram
-
-# Helper function to parse numbers in datagrams. Numbers can be either decimal (with a leading +/- sign) or hexadecimal.
-def parse_number(nbr_str):
-    if b'+' in nbr_str or b'-' in nbr_str:
-        return int(nbr_str)
-    else:
-        return int(nbr_str, 16)
-
-# Function to decode a datagram into its constituent parts.
-def decode_datagram(datagram):
-    try:
-        items = datagram.split(b' ')
-        header = {}
-        header['TypeOfCommand'] = items[0].decode('ascii')
-        header['Command'] = items[1].decode('ascii')
-        header['VersionNumber'] = parse_number(items[2])
-        header['DeviceNumber'] = parse_number(items[3])
-        header['SerialNumber'] = items[4].decode('ascii')
-        header['DeviceStatus1'] = parse_number(items[5])
-        header['DeviceStatus2'] = parse_number(items[6])
-        header['TelegramCounter'] = parse_number(items[7])
-        header['TimeSinceStartup'] = parse_number(items[9])
-        header['TimeOfTransmission'] = parse_number(items[10])
-        header['AngularStepWidth'] = parse_number(items[24])
-        header['NumberOfData'] = parse_number(items[25])
-        header['Data'] = [parse_number(x) / 1000 for x in items[26:26+header['NumberOfData']]]
-
-        # Only process datagrams that contain Lidar scan data and where the device status is OK.
-        if header['TypeOfCommand'] != 'sSN' or header['Command'] != 'LMDscandata' or header['DeviceStatus1'] != 0 or header['DeviceStatus2'] != 0:
-            return None
-
-        return header
-    except (IndexError):
-        return None
-
-def threaded(fn):
-    def wrapper(*args, **kwargs):
-        thread = Thread(target=fn, args=args, kwargs=kwargs)
-        thread.start()
-        return thread
-    return wrapper
-
-# The main Lidar class that encapsulates the functionality of a Lidar device.
-class Lidar():
-    def __init__(self, IP=SENSOR_IP):
-        # Call the Thread class's init function
-        #Thread.__init__(self)
-
-        self.IP = IP
-        self.stop = False
-        
-        self.ds = None # data from lidar, start as none
-
-        # Setup the Lidar device parameters
-        self.min_distance = 0.1    #min distance for lidar in meters
-        self.max_distance = 3       # max distance for lidar in meters
-        
-        self.datagram_size = 811 # resolution of the lidar sensor
-        self.sensor_angle = 270 # angle covered by the lidar sensor in degrees
-
-        ang_start = -135 # the SICK TiM lidar has 270 degrees of view, from -135 to 135
-        ang_stop = 135
-        self.angles = np.linspace(ang_start, ang_stop, num=self.datagram_size, endpoint=True)
+SENSOR_IP = "192.168.6.235"  # Preserved from your original file.
+STALE_S = 0.5
 
 
-    # Connects to the Lidar device over a network socket.
-    def connect(self):
-        self.lidar = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.lidar.settimeout(10)   #in seconds
+def datagrams_from_socket(sock, stop_event=None):
+    """Frame TCP bytes; keep partial telegrams across socket timeouts."""
+    buffer = bytearray()
+    while stop_event is None or not stop_event.is_set():
         try:
-            self.lidar.connect((self.IP, 2112))
+            chunk = sock.recv(8192)
         except socket.timeout:
-            print("Cannot connect to lidar due to timeout")
-        except OSError:
-            print("Cannot connect to lidar due to network")
-        else:
-            self.lidar.settimeout(1)   #close timeout after so not break the connection
-            # activate stream
-            self.lidar.send(b'\x02sEN LMDscandata 1\x03\0')
+            continue
+        if not chunk:
+            raise ConnectionError("LiDAR closed the TCP connection")
+        buffer.extend(chunk)
+        while True:
+            start = buffer.find(b"\x02")
+            if start < 0:
+                buffer.clear()
+                break
+            del buffer[:start]
+            end = buffer.find(b"\x03", 1)
+            if end < 0:
+                break
+            telegram = bytes(buffer[1:end])
+            del buffer[:end + 1]
+            yield telegram
+        if len(buffer) > 131072:
+            raise ValueError("Oversized/unterminated LiDAR telegram")
 
-            self.datagrams_generator = datagrams_from_socket(self.lidar)
 
-            print("Lidar connected")
+def parse_number(value):
+    return int(value, 10 if value[:1] in (b"+", b"-") else 16)
 
-    # Returns the current Lidar scan data.
-    def get(self, num_points=108):
-        if self.ds is None:
-            return None
-            
-        # Combine the distance and angle data into a single array
-        data = np.zeros((num_points, 2))
-        ds = np.where(self.ds > 0.016, self.ds, np.inf)   # a "no return" 0 must not win the min
-        partitioned_distances = np.array_split(ds, num_points)
-        partitioned_angles = np.array_split(self.angles, num_points)
-        for idx in range(num_points):
-            min_idx = np.argmin(partitioned_distances[idx])
-            data[idx][0] = partitioned_distances[idx][min_idx]
-            data[idx][1] = partitioned_angles[idx][min_idx]
-            
-        return data
-    
-    # Stops the Lidar thread.
-    def kill(self, processor):
-        self.stop = True
-        processor.join()  
-        self.lidar.close() # Close the socket connection       
-        
-    # Cleans the Lidar scan data based on a distance threshold.
-    def clean_datagram_by_distance(self, ds):
-        ds = np.where(ds > self.min_distance, ds, -1)
-        ds = np.where(ds < self.max_distance, ds, -1)
-        return ds
 
-    
-    # Cleans the Lidar scan data to only include a specific field of view around the center
-    def clean_datagram_by_angle(self, ds, viewAngle = 30):
-        #viewAngle in degrees
-        cleanArraySize = int((self.datagram_size/self.sensor_angle)*(viewAngle/2))
-        midpoint = len(ds) // 2
-        
-        # If the subarray size is even, start from one index earlier
-        start = midpoint - (cleanArraySize // 2)
-        if cleanArraySize % 2 == 0:
-            start -= 1
-            
-        end = start + cleanArraySize
-        
-        # Return the cleaned data
-        return ds[start:end]
-    
-    # The main loop that constantly processes Lidar scans
-    @threaded
+def _float32(value):
+    return struct.unpack(">f", int(value, 16).to_bytes(4, "big"))[0]
+
+
+def decode_datagram(datagram):
+    """Decode DIST1; acknowledgments return None, malformed scans raise."""
+    items = datagram.split()
+    if items[:2] not in ([b"sSN", b"LMDscandata"],
+                        [b"sRA", b"LMDscandata"]):
+        return None
+    try:
+        if parse_number(items[5]) or parse_number(items[6]):
+            raise ValueError("LiDAR reports nonzero device status")
+        channel = items.index(b"DIST1")
+        scale = _float32(items[channel + 1])
+        offset = _float32(items[channel + 2])
+        start = parse_number(items[channel + 3])
+        if start >= 0x80000000:
+            start -= 0x100000000
+        step = parse_number(items[channel + 4]) / 10000.0
+        count = parse_number(items[channel + 5])
+        values = items[channel + 6:channel + 6 + count]
+        if (count < 2 or len(values) != count or not 0 < step <= 5
+                or not math.isfinite(scale) or scale <= 0
+                or not math.isfinite(offset)):
+            raise ValueError("Invalid DIST1 count, scale or angular step")
+        raw = np.array([parse_number(x) for x in values], dtype=float)
+        if np.any((raw < 0) | (raw > 65535)):
+            raise ValueError("Invalid 16-bit range value")
+        distances = (raw * scale + offset) / 1000.0
+        # Preserve the original special-code filter. Do not discard real
+        # obstacles merely because they are closer than 0.15 m.
+        distances[(raw <= 16) | (distances <= 0)] = np.inf
+        return {
+            "Data": distances,
+            "StartingAngle": start / 10000.0,
+            "AngularStepWidth": step,
+            "NumberOfData": count,
+            "ScanCounter": parse_number(items[8]),
+            "TimeSinceStartup": parse_number(items[9]),
+        }
+    except (IndexError, ValueError, OverflowError, struct.error) as exc:
+        raise ValueError("Cannot decode LMDscandata: " + str(exc)) from exc
+
+
+class Lidar:
+    def __init__(self, IP=SENSOR_IP, port=2112, front_angle_deg=90.0):
+        self.IP, self.port = IP, port
+        # CoLa angles use 90 degrees for sensor-forward; subtract it to
+        # preserve the original approximately -135..+135 degree convention.
+        self.front_angle_deg = float(front_angle_deg)
+        self.lidar = None
+        self.ds = None
+        self.angles = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = None
+        self._received_at = None
+        self._scan_key = None
+        self._sequence = 0
+        self._error = None
+
+    def connect(self):
+        if self.lidar is not None:
+            raise RuntimeError("LiDAR already connected; close it first")
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError("Previous LiDAR reader has not stopped")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(5.0)
+            sock.connect((self.IP, self.port))
+            sock.settimeout(0.2)
+            sock.sendall(b"\x02sEN LMDscandata 1\x03")
+        except BaseException:
+            sock.close()
+            raise
+        self.lidar = sock
+        self._stop.clear()
+        with self._lock:
+            self.ds = self.angles = None
+            self._received_at = self._scan_key = None
+            self._sequence = 0
+            self._error = None
+
+    def _publish(self, decoded):
+        # Identical distances are normal while stationary. Track the sensor's
+        # scan identity and receive time, not changes in the scene.
+        key = (decoded["ScanCounter"], decoded["TimeSinceStartup"])
+        with self._lock:
+            if key == self._scan_key:
+                return
+            self.ds = np.asarray(decoded["Data"], dtype=float).copy()
+            self.angles = (decoded["StartingAngle"]
+                           + np.arange(len(self.ds)) * decoded["AngularStepWidth"]
+                           - self.front_angle_deg)
+            self._scan_key = key
+            self._received_at = time.monotonic()
+            self._sequence += 1
+            self._error = None
+
+    def _reader(self):
+        try:
+            for telegram in datagrams_from_socket(self.lidar, self._stop):
+                if self._stop.is_set():
+                    break
+                decoded = decode_datagram(telegram)
+                if decoded is not None:
+                    self._publish(decoded)
+        except Exception as exc:
+            if not self._stop.is_set():
+                with self._lock:
+                    self._error = f"{type(exc).__name__}: {exc}"
+                    self.ds = None
+
     def run(self):
-        print("Lidar started")
-    
-        while not self.stop:
-            
-            # Retrieve the next datagram from the Lidar device
-            datagram = next(self.datagrams_generator)
-        
-            # Decode the datagram into usable data
-            decoded = decode_datagram(datagram)
-            
-            # If the decoded data is valid
-            if decoded is not None:
-                # Create an array from the decoded data
-                self.ds = np.array(decoded['Data'])
-                
-                # Clean the data based on the distance constraints
-                #self.ds = self.clean_datagram_by_distance(data)
-                
-                # Clean the data based on the viewing angle constraints
-                #self.ds = self.clean_datagram_by_angle(ds=data, viewAngle=180)
-        return
+        if self.lidar is None:
+            raise RuntimeError("Call connect() before run()")
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError("LiDAR reader already running")
+        self._thread = threading.Thread(target=self._reader,
+                                        name="lidar-reader", daemon=True)
+        self._thread.start()
+        return self._thread
+
+    def get_snapshot(self, num_points=None, max_age=STALE_S):
+        with self._lock:
+            age = (float("inf") if self._received_at is None else
+                   time.monotonic() - self._received_at)
+            result = {"scan": None, "age": age, "sequence": self._sequence,
+                      "error": self._error}
+            if self.ds is None or self._stop.is_set() or age > max_age or self._error:
+                return result
+            distances, angles = self.ds.copy(), self.angles.copy()
+        if num_points is None:
+            result["scan"] = np.column_stack((distances, angles))
+        else:
+            n = int(num_points)
+            if n < 1:
+                raise ValueError("num_points must be positive")
+            groups = np.array_split(np.arange(len(distances)), min(n, len(distances)))
+            indices = [g[np.argmin(distances[g])] for g in groups]
+            result["scan"] = np.column_stack((distances[indices], angles[indices]))
+        return result
+
+    def get(self, num_points=108):
+        return self.get_snapshot(num_points)["scan"]
+
+    def kill(self, processor=None):
+        """Unblock recv before joining. Safe after partial initialization."""
+        self._stop.set()
+        sock, self.lidar = self.lidar, None
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            finally:
+                sock.close()
+        thread = processor if processor is not None else self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+            if thread.is_alive():
+                raise RuntimeError("LiDAR reader did not stop within 1 second")
 
 
 if __name__ == "__main__":
-
-    # Instantiate the Lidar object
-    lidarsensor = Lidar()
-
-    # Connect to the Lidar device
-    lidarsensor.connect()
-
-    # Start the Lidar thread
-    processor = lidarsensor.run()
-    time.sleep(1)  # Allow some time for the thread to start
-
-    # Continuously retrieve and print the Lidar data
+    sensor = Lidar()
     try:
+        sensor.connect()
+        sensor.run()
         while True:
+            snapshot = sensor.get_snapshot(12)
+            print(snapshot, flush=True)
+            if snapshot["error"]:
+                raise RuntimeError(snapshot["error"])
             time.sleep(0.5)
-            print(lidarsensor.get())
     except KeyboardInterrupt:
-        print("Stopping Lidar...")
+        pass
     finally:
-        # Kill the Lidar thread when done
-        lidarsensor.kill(processor)
-        
+        sensor.kill()
