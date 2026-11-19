@@ -1,117 +1,179 @@
-# L2_obstacle_avoid.py
-# Reactive LIDAR obstacle avoidance for SCUTTLE (SICK TiM561 via L1_lidar).
-# Usage:
-#   avoider = ObstacleAvoider(lidar)
-#   v, w, status = avoider.get_command(goal_heading_deg)   # 0 = straight ahead, + = left
-#   drive(v, w)
-# status: "CLEAR" | "AVOIDING" | "BLOCKED" | "NO_DATA"
+"""Reactive obstacle avoidance. Importing this module never initializes GPIO.
 
+v: forward m/s; w: left-positive rad/s. Heading is robot-relative degrees.
+Requires the companion L1_lidar.py, including get_snapshot().
+"""
+import importlib
 import math
-import time
 import numpy as np
 
-import L2_inverse_kinematics as ik
-import L2_speed_control as sc
-
-# ---------------- CONFIG (tune these) ----------------
-NUM_POINTS    = 108      # points returned by Lidar.get()
-ANGLE_SIGN    = -1.0      # set to -1.0 if left/right come out swapped in the test
-MOUNT_OFFSET  = 0.0      # deg: lidar zero vs robot front, if mounted rotated
-HALF_WIDTH    = 0.25     # m: half robot width. MEASURE (wheelbase is 0.402 m + wheel thickness, + gripper if wider)
-MARGIN        = 0.10     # m: extra side buffer (people -> keep generous)
-STOP_DIST     = 0.45     # m: nothing allowed closer than this in the path
-SLOW_DIST     = 1.00     # m: start slowing inside this
-LOOKAHEAD     = 2.00     # m
-V_MAX         = 0.25     # m/s (SCUTTLE max is 0.4)
-W_MAX         = 1.2      # rad/s
-K_TURN        = 1.5      # P gain on chosen heading -> turn rate
-MIN_RANGE     = 0.15     # m: ignore returns closer than this (robot body/gripper), also drops 0/invalid
-MAX_RANGE     = 3.0      # m
-STALE_S       = 1.0      # s: scan unchanged this long -> treat as dead sensor, stop
-H_STEP        = 5        # deg: candidate heading resolution
+ANGLE_SIGN = -1.0       # Preserved from your code; VERIFY left/right on the robot.
+MOUNT_OFFSET = 0.0      # Sensor-forward relative to robot-forward, degrees.
+HALF_WIDTH = 0.25       # Measure the widest part, including the claw.
+MARGIN = 0.10
+STOP_DIST = 0.45        # Measured from the sensor, NOT from the front bumper.
+SLOW_DIST = 1.00
+LOOKAHEAD = 2.00
+V_MAX = 0.10            # Reduced for initial debugging; original was 0.25.
+W_MAX = 0.60            # Reduced for initial debugging; original was 1.2.
+K_TURN = 1.5
+STALE_S = 0.5
+TURN_IN_PLACE_DEG = 15.0
+H_STEP = 5
 W_CLEAR, W_GOAL, W_STICK = 1.0, 0.8, 0.15
-IGNORE_SECTORS = []      # robot-frame deg ranges to mask, e.g. gripper: [(-25, 25)]
-# ------------------------------------------------------
-
 CORRIDOR = HALF_WIDTH + MARGIN
-
-
-def _wrap(deg):
-    return (deg + 180.0) % 360.0 - 180.0
+# Invalid/no-return rays are UNKNOWN. Require observed data in each candidate
+# direction rather than assuming that an empty point set means a clear path.
+COVERAGE_HALF_ANGLE = 12.0
+MIN_VALID_FRACTION = 0.8
+MIN_SECTOR_POINTS = 5
 
 
 class ObstacleAvoider:
     def __init__(self, lidar):
-        self.lidar = lidar              # a connected, running L1_lidar.Lidar
+        self.lidar = lidar
         self.prev_h = 0.0
-        self._last_bytes = None
-        self._last_change = time.time()
+        self.detail = "waiting for scan"
 
-    def _get_xy(self):
-        """Latest scan as robot-frame x (fwd), y (left) arrays, or None if no/stale data."""
-        scan = self.lidar.get(NUM_POINTS)
-        if scan is None:
-            return None
-        raw = scan.tobytes()
-        now = time.time()
-        if raw != self._last_bytes:
-            self._last_bytes, self._last_change = raw, now
-        elif now - self._last_change > STALE_S:
-            return None                  # scan frozen -> sensor/thread died
+    @staticmethod
+    def _observed(angles, valid, heading):
+        sector = np.abs(angles - heading) <= COVERAGE_HALF_ANGLE
+        if sector.sum() < MIN_SECTOR_POINTS:
+            return False
+        a = angles[sector]
+        return (a.min() <= heading - COVERAGE_HALF_ANGLE + 2
+                and a.max() >= heading + COVERAGE_HALF_ANGLE - 2
+                and valid[sector].mean() >= MIN_VALID_FRACTION)
 
-        d = scan[:, 0]
-        a = ANGLE_SIGN * scan[:, 1] + MOUNT_OFFSET
-        keep = (d > MIN_RANGE) & (d < MAX_RANGE)
-        for lo, hi in IGNORE_SECTORS:
-            keep &= ~((a >= lo) & (a <= hi))
-        d, a = d[keep], np.radians(a[keep])
-        return d * np.cos(a), d * np.sin(a)
+    @staticmethod
+    def _free_distance(x, y, heading):
+        h = math.radians(heading)
+        forward = x * math.cos(h) + y * math.sin(h)
+        lateral = -x * math.sin(h) + y * math.cos(h)
+        hit = (forward > 0) & (forward < LOOKAHEAD) & (np.abs(lateral) <= CORRIDOR)
+        return float(forward[hit].min()) if hit.any() else LOOKAHEAD
 
-    def _free_distance(self, x, y, h_deg):
-        """How far we can drive along heading h before something enters the corridor."""
-        h = math.radians(h_deg)
-        fwd = x * math.cos(h) + y * math.sin(h)
-        lat = -x * math.sin(h) + y * math.cos(h)
-        hit = (fwd > 0) & (fwd < LOOKAHEAD) & (np.abs(lat) < CORRIDOR)
-        return float(fwd[hit].min()) if hit.any() else LOOKAHEAD
-
-    def get_command(self, goal_heading_deg):
-        xy = self._get_xy()
-        if xy is None:
+    def get_command(self, goal_heading_deg=0.0):
+        snapshot = self.lidar.get_snapshot(max_age=STALE_S)
+        scan = snapshot["scan"]
+        if snapshot["error"] or scan is None or snapshot["age"] > STALE_S:
+            self.detail = snapshot["error"] or "scan missing/stale"
             return 0.0, 0.0, "NO_DATA"
-        x, y = xy
-
-        goal = max(-90.0, min(90.0, goal_heading_deg))
-        candidates = set(range(-90, 91, H_STEP)) | {goal}
-
-        best_h, best_free, best_score = None, 0.0, -1e9
-        for h in candidates:
-            free = self._free_distance(x, y, h)
-            if free < STOP_DIST:
+        scan = np.asarray(scan, dtype=float)
+        if scan.ndim != 2 or scan.shape[1] != 2 or len(scan) == 0:
+            self.detail = "invalid scan shape"
+            return 0.0, 0.0, "NO_DATA"
+        d = scan[:, 0]
+        angles = (ANGLE_SIGN * scan[:, 1] + MOUNT_OFFSET + 180) % 360 - 180
+        valid = np.isfinite(d) & (d > 0.016) & np.isfinite(angles)
+        if not self._observed(angles, valid, 0):
+            self.detail = "insufficient valid returns ahead"
+            return 0.0, 0.0, "NO_DATA"
+        if np.any(d[valid] <= STOP_DIST):
+            self.detail = f"object within stop radius ({d[valid].min():.2f} m)"
+            return 0.0, 0.0, "BLOCKED"
+        a = np.radians(angles[valid])
+        x, y = d[valid] * np.cos(a), d[valid] * np.sin(a)
+        goal = float(goal_heading_deg)
+        if not math.isfinite(goal):
+            raise ValueError("goal heading must be finite")
+        goal = max(-90.0, min(90.0, goal))
+        best = None
+        for heading in sorted(set(range(-90, 91, H_STEP)) | {goal}):
+            if not self._observed(angles, valid, heading):
+                continue
+            free = self._free_distance(x, y, heading)
+            if free <= STOP_DIST:
                 continue
             score = (W_CLEAR * free / LOOKAHEAD
-                     - W_GOAL * abs(_wrap(h - goal)) / 180.0
-                     - W_STICK * abs(h - self.prev_h) / 180.0)
-            if score > best_score:
-                best_h, best_free, best_score = h, free, score
-
-        if best_h is None:
-            return 0.0, 0.0, "BLOCKED"       # wait for the person to move
-
-        self.prev_h = best_h
-        clear_scale = max(0.15, min(1.0, (best_free - STOP_DIST) / (SLOW_DIST - STOP_DIST)))
-        turn_scale = max(0.3, 1.0 - abs(best_h) / 90.0)
-        v = V_MAX * clear_scale * turn_scale
-        w = max(-W_MAX, min(W_MAX, K_TURN * math.radians(best_h)))
-        status = "CLEAR" if abs(best_h - goal) < H_STEP else "AVOIDING"
+                     - W_GOAL * abs(heading - goal) / 180.0
+                     - W_STICK * abs(heading - self.prev_h) / 180.0)
+            # Explicit tie-breaking makes symmetric scenes repeatable.
+            rank = (score, -abs(heading - self.prev_h), -abs(heading), heading)
+            if best is None or rank > best[0]:
+                best = (rank, heading, free)
+        if best is None:
+            self.detail = "no observed clear candidate corridor"
+            return 0.0, 0.0, "BLOCKED"
+        _, heading, free = best
+        self.prev_h = heading
+        front_free = self._free_distance(x, y, 0.0)
+        clearance = min(free, front_free)
+        scale = max(0.0, min(1.0, (clearance - STOP_DIST) / (SLOW_DIST - STOP_DIST)))
+        v = V_MAX * scale
+        if abs(heading) > TURN_IN_PLACE_DEG or front_free <= STOP_DIST:
+            v = 0.0
+        w = max(-W_MAX, min(W_MAX, K_TURN * math.radians(heading)))
+        self.detail = f"front={front_free:.2f} m target={heading:+.0f} deg age={snapshot['age']:.2f} s"
+        status = "CLEAR" if abs(heading - goal) < H_STEP else "AVOIDING"
         return v, w, status
 
 
+class MotorBridge:
+    """Verified open-loop interface from the uploaded L2_speed_control.py.
+
+    getPdTargets returns wheel rad/s; driveOpenLoop converts rad/s to effort
+    by dividing by phi_max=7.0, then calls L1_motor. No encoders are required.
+    The patched L1_motor.py provides deferred initialization and cleanup.
+    """
+    def __init__(self):
+        self.sc = self.ik = self.motor = None
+        self._ready = False
+
+    def initialize(self):
+        if self._ready:
+            return
+        self.sc = importlib.import_module("L2_speed_control")
+        self.ik = importlib.import_module("L2_inverse_kinematics")
+        self.motor = self.sc.m
+        for module, name in ((self.sc, "driveOpenLoop"), (self.ik, "getPdTargets"),
+                             (self.motor, "initialize"), (self.motor, "stop"),
+                             (self.motor, "close")):
+            if not callable(getattr(module, name, None)):
+                raise RuntimeError(f"Missing {module.__name__}.{name}; install all four patched files together")
+        self.motor.initialize()
+        self._ready = True
+
+    @staticmethod
+    def _wheel_pair(values, label):
+        result = np.asarray(values, dtype=float)
+        if result.shape != (2,) or not np.all(np.isfinite(result)):
+            raise ValueError(f"{label} must contain two finite wheel speeds")
+        return result
+
+    def drive(self, v, w):
+        if not (math.isfinite(v) and math.isfinite(w)):
+            raise ValueError("Motor commands must be finite")
+        if abs(v) > V_MAX + 1e-9 or abs(w) > W_MAX + 1e-9:
+            raise ValueError("Command exceeds configured test speeds")
+        # A zero command before initialization must NOT claim GPIO.
+        if v == 0 and w == 0:
+            self.stop()
+            return
+        self.initialize()
+        targets = self._wheel_pair(self.ik.getPdTargets(np.array([v, w])), "Targets")
+        # Both stages already use wheel rad/s. Do not divide by phi_max here
+        # or pass these values directly to L1_motor.sendLeft/sendRight.
+        self.sc.driveOpenLoop(targets)
+
+    def stop(self):
+        if self.motor is not None and callable(getattr(self.motor, "stop", None)):
+            self.motor.stop()
+
+    def close(self):
+        try:
+            if self.motor is not None and callable(getattr(self.motor, "close", None)):
+                self.motor.close()
+        finally:
+            self._ready = False
+
+
+_motors = MotorBridge()
+
+
 def drive(v, w):
-    """Send chassis speeds (m/s, rad/s) to the motors via your existing L2 files."""
-    wheels = ik.getPdTargets(np.array([v, w]))
-    sc.driveOpenLoop(wheels)
+    _motors.drive(v, w)
 
 
 def stop():
-    sc.driveOpenLoop(np.array([0., 0.]))
+    _motors.stop()
