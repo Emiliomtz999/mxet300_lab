@@ -23,7 +23,7 @@ import L2_speed_control as sc
 # ----------------------------------------------------------------------------
 CRUISE_SPEED = 0.20       # m/s straight-line speed
 TURN_RATE = 1.0           # rad/s while turning in place
-DIST_CAL = 1.00           # if robot goes 1.8 m when you ask 2.0, set 1.11
+DIST_CAL = 1.00           # actual / asked: if you ask 2.0 m and it goes 1.8 m, set 0.90
 TURN_CAL = 1.00           # if a 90 deg turn comes out 80, set 1.125
 LOOP_HZ = 20
 
