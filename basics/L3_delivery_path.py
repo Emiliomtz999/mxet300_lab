@@ -36,10 +36,10 @@ heading_tolerance = 0.10      #SCUTTLE is facing the point when the heading erro
 slow_down_distance = 0.40     #start slowing down when this close to a point (m)
 
 #obsticle settings (Lab 6)
-robot_front = 0.50          #distance from the LIDAR to the front of SCUTTLE (m)
-robot_back = -0.10          #distance from the LIDAR to the back of SCUTTLE (m)
-robot_half_width = 0.25     #half of the width of SCUTTLE (m)
-path_half_width = 0.35      #half of the width of the path that needs to be clear (m)
+robot_front = 0.33          #distance from the LIDAR to the front of SCUTTLE (m), just past the camera at 0.30
+robot_back = -0.10          #distance from the LIDAR to the back of SCUTTLE (m), measure this
+robot_half_width = 0.25     #half of the width of SCUTTLE (m), measure this
+path_half_width = 0.35      #keep this about 0.10 bigger than robot_half_width
 stop_distance = 0.30        #stop if an obstacle is this close to the front of SCUTTLE (m)
 avoid_distance = 0.80       #start steering away if an obstacle is this close (m)
 wait_time = 3.0             #wait this long for a moving obstacle to leave before going around it (s)
@@ -53,7 +53,6 @@ x = 0.0                              #x position of SCUTTLE from the origin (m)
 y = 0.0                              #y position of SCUTTLE from the origin (m)
 theta = 0.0                          #heading of SCUTTLE from its starting direction (rad), left is positive
 shaft_old = np.array([0., 0.])       #last encoder reading (deg)
-start_heading = 0.0                  #compass heading at the start (deg), only used with the compass
 count = 0                            #number of loops logged
 
 
@@ -297,8 +296,6 @@ if __name__ == "__main__":
 
     log.clear_file()                        #clear the old csv file in /tmp
     shaft_old = enc.readShaftPositions()            #first encoder reading
-    if use_compass:
-        start_heading = compass.get_heading()     #starting direction is theta = 0
 
     try:
         for point in points:                #go through each point in the path
