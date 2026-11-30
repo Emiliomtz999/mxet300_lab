@@ -2,8 +2,8 @@
 buzzer.py - play beeps and tunes on a buzzer with a Raspberry Pi 5.
 
 WIRING
-    Buzzer + -> GPIO17 (pin 11)   (change BUZZER_PIN below if you like)
-    Buzzer - -> GND    (pin 9)
+    Buzzer + -> GPIO16 (pin 36)   (change BUZZER_PIN below if you like)
+    Buzzer - -> GND    (pin 34)
     Any free GPIO works (GPIO2/3 are taken by the I2C servo driver).
 
 SETUP
@@ -38,7 +38,7 @@ import time
 from gpiozero import PWMOutputDevice, DigitalOutputDevice
 
 # ---- Settings you can change ------------------------------------------------
-BUZZER_PIN = 17
+BUZZER_PIN = 16
 PASSIVE = True
 DEFAULT_FREQ = 1000   # Hz, used when no frequency is given
 VOLUME = 0.5          # 0.0-1.0 duty cycle (passive buzzers only)
