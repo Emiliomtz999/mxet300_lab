@@ -18,6 +18,7 @@ Usage:
     buzzer.beep()                    # one short beep
     buzzer.beep(0.5, 880)            # 0.5 s at 880 Hz (passive only)
     buzzer.play_melody(buzzer.TWINKLE)
+    buzzer.play_song(buzzer.SONG)    # the funky delivery tune
     buzzer.stop()
 """
 import time
@@ -33,6 +34,7 @@ VOLUME = 0.5          # 0.0-1.0 duty cycle (passive buzzers only)
 # Note frequencies (Hz). 0 = rest.
 NOTES = {
     "REST": 0,
+    "G3": 196, "A3": 220, "B3": 247,
     "C4": 262, "D4": 294, "E4": 330, "F4": 349, "G4": 392, "A4": 440, "B4": 494,
     "C5": 523, "D5": 587, "E5": 659, "F5": 698, "G5": 784, "A5": 880, "B5": 988,
     "C6": 1047,
@@ -47,6 +49,32 @@ TWINKLE = [
 ]
 ALERT = [("A5", 0.15), ("REST", 0.05), ("A5", 0.15), ("REST", 0.05), ("A5", 0.3)]
 SUCCESS = [("C5", 0.12), ("E5", 0.12), ("G5", 0.25)]
+
+# ---- Funky delivery tune (lists of (note, beats); see play_song) -------------
+INTRO = [
+    ("C4", .5), ("C4", .5), ("REST", .5), ("C4", .5),
+    ("G3", .5), ("A3", .5), ("B3", .5), ("C4", .5),
+]
+
+HOOK = [
+    ("E4", .5), ("G4", .5), ("A4", 1), ("G4", .5), ("E4", .5), ("D4", 1),
+    ("E4", .5), ("G4", .5), ("A4", .5), ("C5", .5), ("B4", 1), ("REST", 1),
+]
+
+ANSWER = [
+    ("C5", .5), ("B4", .5), ("A4", .5), ("G4", .5), ("A4", 1), ("E4", 1),
+    ("D4", .5), ("E4", .5), ("G4", .5), ("A4", .5), ("G4", 2),
+]
+
+FINALE = [
+    ("C5", .5), ("D5", .5), ("E5", 1), ("D5", .5), ("C5", .5), ("G4", 1),
+    ("E5", .5), ("G5", .5), ("E5", .5), ("D5", .5), ("C5", 3),
+]
+
+# Short version: one intro, one hook, then the ending
+SONG = INTRO + HOOK + FINALE
+# Full version: SONG_FULL = INTRO * 2 + HOOK + ANSWER + FINALE
+# -----------------------------------------------------------------------------
 
 _device = None
 
@@ -110,6 +138,24 @@ def play_melody(melody, tempo=1.0, gap=0.02):
             time.sleep(gap)
 
 
+def play_song(song, beat=0.3):
+    """Play a list of (note_name_or_Hz, beats). beat = seconds per beat
+    (0.2 is faster, 0.4 is slower). Each note sounds for 85% of its length,
+    then a short gap for a punchy feel."""
+    for note, beats in song:
+        freq = NOTES[note] if isinstance(note, str) else note
+        seconds = beats * beat
+        if freq == 0:
+            stop()
+            time.sleep(seconds)
+        else:
+            start_tone(freq)
+            time.sleep(seconds * 0.85)
+            stop()
+            time.sleep(seconds * 0.15)
+    stop()
+
+
 def cleanup():
     global _device
     if _device is not None:
@@ -120,10 +166,8 @@ def cleanup():
 
 if __name__ == "__main__":
     try:
-        beep()
-        time.sleep(0.3)
-        play_melody(SUCCESS)
-        time.sleep(0.3)
-        play_melody(TWINKLE, tempo=1.5)
+        print("Playing...")
+        play_song(SONG)
+        print("Done.")
     finally:
         cleanup()
