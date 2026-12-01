@@ -1,4 +1,5 @@
 #Drives SCUTTLE from the origin to Point A, then to Point B, and then back to the origin.
+#At the start, SCUTTLE turns around 180 deg (after the pickup) and the path is measured from the new facing direction.
 #The encoders are used to keep track of SCUTTLE's position (x, y) and heading (theta), and the heading to the next point is corrected every loop, so SCUTTLE stays on the path between the points.
 #The LIDAR checks the path in front of SCUTTLE. SCUTTLE stops when something is too close (like a person walking by) and steers around an obstacle that stays in the way.
 #RUN THIS FIRST: sudo ip addr add 192.168.6.2/24 dev eth0
@@ -19,6 +20,7 @@ pi = np.pi
 
 #path
 #origin (0, 0) is where SCUTTLE starts. (points are in meters)
+#the path is measured from the direction SCUTTLE faces AFTER it turns around
 points = [
     ["Point A", 2.0, 0.0, 5],     #pickup location
     ["Point B", 2.0, 1.5, 5],     #delivery location
@@ -201,6 +203,19 @@ def turn_to(target_heading):
         sleep(0.05)
 
 
+#turns SCUTTLE around 180 deg (after the pickup), then makes the new facing direction the "forward" direction for the path
+def turn_around():
+    global x, y, theta
+    print("Turning around")
+    turn_to(pi)           #spin in place until SCUTTLE faces the opposite way (turns right)
+    sleep(0.5)            #let it settle
+    update_position()     #catch any last bit of movement before resetting
+    x = 0.0               #new frame: SCUTTLE is at the origin
+    y = 0.0               #(drops any small drift from the spin)
+    theta = 0.0           #the way SCUTTLE faces now is theta = 0, so Point A is straight ahead
+    print("Turned around, path frame reset")
+
+
 #drives SCUTTLE to one point while staying on the path and avoiding obstacles
 def go_to_point(name, x_goal, y_goal):
     state = "turn"                #start by turning to face the point
@@ -377,12 +392,14 @@ if __name__ == "__main__":
     shaft_old = enc.readShaftPositions()            #first encoder reading
 
     try:
+        turn_around()                       #turn around after the pickup, then start the path
+
         for point in points:                #go through each point in the path
             print("Driving to", point[0], "at (", point[1], ",", point[2], ")")
             go_to_point(point[0], point[1], point[2])
             arrive(point[0], point[3])
 
-        turn_to(0.0)           #face the starting direction again
+        turn_to(0.0)           #face the starting direction again (the direction it faced after turning around)
         stop_robot()
         log.stringTmpFile("Mission complete", "status.txt")
         print("Mission complete. Final position x:", round(x, 2), "y:", round(y, 2), "theta (deg):", round(np.degrees(theta), 1))
