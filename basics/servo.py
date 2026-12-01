@@ -38,7 +38,7 @@ I2C_BUS = 0          # Pi header I2C bus
 PCA_ADDRESS = 0x60   # default PCA9685 address (A5 is soldered on chip to gain 0x60 address)
 SERVO_CHANNEL = 0    # which PCA9685 output (0-15) the servo is plugged into
 
-CLOSED_ANGLE = 10     # degrees when "closed"
+CLOSED_ANGLE = 0     # degrees when "closed"
 OPEN_ANGLE = 90      # degrees when "fully open"
 
 MIN_PULSE_US = 500   # pulse width at 0 degrees   (tune per servo: 500-1000)
