@@ -1,15 +1,14 @@
-#Drives SCUTTLE from the origin to Point A, then to Point B, and then back to the origin.
-#At the start, SCUTTLE turns around 180 deg (after the pickup) and the path is measured from the new facing direction.
-#The encoders are used to keep track of SCUTTLE's position (x, y) and heading (theta), and the heading to the next point is corrected every loop, so SCUTTLE stays on the path between the points.
-#The LIDAR checks the path in front of SCUTTLE. SCUTTLE stops when something is too close (like a person walking by) and steers around an obstacle that stays in the way.
+#Drives SCUTTLE from Point A (start) to Point B, waits for someone to take the object, and (optionally) returns to Point A.
+#SCUTTLE drives the list of moves in the direction it is facing at the start. There is no turn around at the beginning.
+#The encoders keep track of SCUTTLE's position (x, y) and heading (theta), and the heading to the next point is corrected every loop.
+#The LIDAR checks the path in front of SCUTTLE. SCUTTLE ONLY stops when something is in front of it, and drives again when it is clear.
 #RUN THIS FIRST: sudo ip addr add 192.168.6.2/24 dev eth0
 #then: python3 L3_delivery_path.py hi
 
 import numpy as np
-import time
 from time import sleep
 import L1_encoder as enc              #reads the shaft angles of the motors (Lab 5)
-import L1_lidar as lidar
+import L1_lidar as lidar              #LIDAR sensor (Lab 6)
 import L1_log as log                  #logs data to files for Node-RED and Excel (Labs 2, 5, 7)
 import L2_vector as vec               #finds valid LIDAR points and converts them to x and y (Lab 6)
 import L2_kinematics as kin           #forward kinematics (Lab 5)
@@ -18,44 +17,62 @@ import L2_speed_control as sc         #closed loop wheel speed control (Lab 7)
 
 pi = np.pi
 
-#path
-#origin (0, 0) is where SCUTTLE starts. (points are in meters)
-#the path is measured from the direction SCUTTLE faces AFTER it turns around
-points = [
-    ["Point A", 2.0, 0.0, 5],     #pickup location
-    ["Point B", 2.0, 1.5, 5],     #delivery location
-    ["Origin",  0.0, 0.0, 0],     #back to the starting location
+#path (hardcoded moves from Point A to Point B)
+#each move is [direction, distance in meters]
+#directions are measured from the way SCUTTLE faces when it starts: forward = straight ahead, left = to its left, right = to its right
+#SCUTTLE can't slide sideways, so for left/right/back it turns in place to face that way and then drives
+moves = [
+    ["forward", 1.5],
+    ["right",   2.0],
+    ["right",   1.0],
 ]
+delivery_wait = 10.0          #wait this long at Point B for someone to take the object (s)
+return_to_a = False           #True = drive back to Point A after the wait, False = stay at Point B
+
+#direction -> (x, y) unit vector in the path frame (x is forward, y is left)
+directions = {
+    "forward": (1.0, 0.0),
+    "left":    (0.0, -1.0),    #flipped because SCUTTLE's turn direction is mirrored
+    "back":    (-1.0, 0.0),
+    "right":   (0.0, 1.0),     #flipped because SCUTTLE's turn direction is mirrored
+}
+
+#turns the list of moves into points: [name, x, y, wait]
+points = []
+path_x = 0.0
+path_y = 0.0
+for direction, distance in moves:
+    path_x = path_x + directions[direction][0] * distance
+    path_y = path_y + directions[direction][1] * distance
+    points.append([direction + " " + str(distance) + " m", round(path_x, 3), round(path_y, 3), 0.0])
+
+points[-1][0] = "Point B"                    #the last move ends at Point B
+points[-1][3] = delivery_wait                #wait here for someone to take the object
+if return_to_a:
+    points.append(["Point A", 0.0, 0.0, 0.0])    #then go back to where SCUTTLE started
+
+#test setting
+use_lidar = True              #set to False to test the path without the LIDAR (NO obstacle detection, keep the area clear and be ready to hit Ctrl+C)
 
 #driving settings
-forward_velocity = 0.2        #forward speed (x dot) in m/s
+forward_velocity = 0.15       #forward speed (x dot) in m/s
 turn_velocity = 0.8           #turning speed in place (theta dot) in rad/s
-min_turn_velocity = 0.4       #slowest turning speed, so the wheels still turn
+min_turn_velocity = 0.4       #slowest turning speed, so the wheels still turn (raise to 0.6 if SCUTTLE doesn't turn)
 max_theta_dot = 1.0           #largest theta dot allowed while driving (rad/s)
 k_heading = 1.5               #steering gain: theta dot = k_heading * heading error
 point_tolerance = 0.10        #SCUTTLE is at the point when it is this close (m)
 heading_tolerance = 0.10      #SCUTTLE is facing the point when the heading error is this small (rad, about 6 deg)
 slow_down_distance = 0.40     #start slowing down when this close to a point (m)
+turn_correction = 1.0         #turn calibration: if SCUTTLE under-turns raise it, if it over-turns lower it (new = old * 90 / actual degrees turned for a 90 deg turn)
 
-#obsticle settings (Lab 6)
-robot_front = 0.33          #distance from the LIDAR to the front of SCUTTLE (m), just past the camera at 0.30
-robot_back = -0.10          #distance from the LIDAR to the back of SCUTTLE (m), measure this
-robot_half_width = 0.25     #half of the width of SCUTTLE (m), measure this
-path_half_width = 0.35      #keep this about 0.10 bigger than robot_half_width
-stop_distance = 0.30        #stop if an obstacle is this close to the front of SCUTTLE (m)
-avoid_distance = 0.80       #start steering away if an obstacle is this close (m)
-wait_time = 3.0             #wait this long for a moving obstacle to leave before going around it (s)
-k_avoid = 1.2               #how hard SCUTTLE steers away from an obstacle (rad/s)
-clear_time = 1.5            #drive straight at least this long after turning away from an obstacle (s)
-max_clear_time = 4.0        #keep driving past the obstacle up to this much longer, until the way to the point is clear (s)
-side_clearance = 0.15       #don't turn toward an obstacle that is this close to the side of SCUTTLE (m)
-too_close = 0.12            #back up before turning if an obstacle is this close to the front (m), so the front corner doesn't hit it
-back_up_velocity = -0.1     #speed when backing up (m/s)
-back_up_time = 1.5          #back up for this long (s), about 0.15 m
-max_turn_time = 6.0         #if SCUTTLE turns this long without finding a clear path, back up and try again (s)
-gap_memory = 6              #number of loops (0.3 s) the closest obstacle gap is remembered
-max_back_ups = 3            #give up and wait for help after backing up this many times for one obstacle
-no_obstacle = 9.99          #value used when nothing is in the path
+#obstacle settings (Lab 6)
+robot_front = 0.33            #distance from the LIDAR to the front of SCUTTLE (m)
+robot_back = -0.10            #distance from the LIDAR to the back of SCUTTLE (m)
+robot_half_width = 0.25       #half of the width of SCUTTLE (m)
+path_half_width = 0.30        #just wider than the robot, so walls beside the path don't count
+stop_distance = 0.30          #stop if something is this close to the front of SCUTTLE (m)
+resume_distance = 0.40        #drive again once the path is clear out to this far (m), so it doesn't stutter
+no_obstacle = 9.99            #value used when nothing is in the path
 
 #robot state
 x = 0.0                              #x position of SCUTTLE from the origin (m)
@@ -78,8 +95,8 @@ def stop_robot():
 
 #drives SCUTTLE with a forward speed (m/s) and turning speed (rad/s) using closed loop control
 def drive(x_dot, theta_dot):
-    pd_targets = ik.getPdTargets(np.array([x_dot, theta_dot]))     #inverse kinematics: [xdot, thetadot] to [pdl, pdr] (Lab 4)
-    pd_currents = kin.getPdCurrent()                               #measured wheel speeds [pdl, pdr] from the encoders (Lab 5)
+    pd_targets = ik.getPdTargets(np.array([x_dot, theta_dot]))     #inverse kinematics (Lab 4)
+    pd_currents = kin.getPdCurrent()                               #measured wheel speeds from the encoders (Lab 5)
     sc.driveClosedLoop(pd_targets, pd_currents, 0)                 #closed loop control (Lab 7)
     return pd_targets, pd_currents
 
@@ -99,7 +116,7 @@ def update_position():
     wheel_travel = np.radians(wheel_travel)        #convert wheel travel to radians
     chassis = np.matmul(kin.A, wheel_travel)       #forward kinematics: [distance moved (m), change in heading (rad)]
     dx = chassis[0]
-    dtheta = chassis[1]
+    dtheta = chassis[1] / turn_correction          #turn calibration
 
     heading_mid = theta + dtheta / 2          #average heading
     x = x + dx * np.cos(heading_mid)          #rotate the movement into the global frame
@@ -107,17 +124,17 @@ def update_position():
     theta = wrap_angle(theta + dtheta)
 
 
-# checks the LIDAR scan for obstacles in the path in front of SCUTTLE and beside it
-# returns the gap from the front of SCUTTLE to the closest obstacle in the path (m), that obstacle's y value (m), and whether something is right beside the left or right side of SCUTTLE
+#checks the LIDAR scan for something in front of SCUTTLE
+#returns the gap from the front of SCUTTLE to the closest thing in its path (m)
 def check_path(scan):
-    if scan is None:                       #no scan from the LIDAR yet
-        return 0.0, 0.0, True, True        #act like the path is blocked to be safe
+    if not use_lidar:
+        return no_obstacle                 #LIDAR is off for testing, so pretend the path is clear
 
-    valid = vec.getValid(scan)        #remove the bad readings (Lab 6)
+    if scan is None:                       #no scan from the LIDAR yet
+        return 0.0                         #act like the path is blocked to be safe
+
+    valid = vec.getValid(scan)             #remove the bad readings (Lab 6)
     gap = no_obstacle
-    gap_y = 0.0
-    left_blocked = False
-    right_blocked = False
 
     for point in valid:
         xy = vec.polar2cart(point[0], point[1])         #convert [distance, angle] to [x, y] (Lab 6)
@@ -130,51 +147,9 @@ def check_path(scan):
 
         #points in front of SCUTTLE and inside the width of the path
         if px > robot_front and abs(py) < path_half_width:
-            if px - robot_front < gap:
-                gap = px - robot_front
-                gap_y = py
+            gap = min(gap, px - robot_front)
 
-        #points right beside SCUTTLE (turning toward these would hit them)
-        if robot_back < px <= robot_front and robot_half_width <= abs(py) < robot_half_width + side_clearance:
-            if py > 0:
-                left_blocked = True
-            else:
-                right_blocked = True
-
-    return gap, gap_y, left_blocked, right_blocked
-
-
-#checks a path that points toward the next point instead of straight ahead (direction is the heading error in rad)
-#used while going around an obstacle, so SCUTTLE only turns back toward the point once that way is clear
-def check_path_toward(scan, direction):
-    if scan is None or abs(direction) > np.radians(120):    #no scan, or that direction is outside the LIDAR's view
-        return 0.0
-    valid = vec.getValid(scan)
-    gap = no_obstacle
-    for point in valid:
-        xy = vec.polar2cart(point[0], point[1])
-        px = xy[0]
-        py = xy[1]
-        if robot_back < px < robot_front and abs(py) < robot_half_width:     #ignore points on the robot itself
-            continue
-        #rotate the point so the x axis points toward the next point
-        rx = px * np.cos(direction) + py * np.sin(direction)
-        ry = -px * np.sin(direction) + py * np.cos(direction)
-        if rx > robot_front and abs(ry) < path_half_width:
-            gap = min(gap, rx - robot_front)
     return gap
-
-
-#picks which way to steer around an obstacle: away from it, or toward the point if it is straight ahead
-def pick_side(gap_y, heading_error):
-    if gap_y > 0.02:          #obstacle is on the left, so steer right
-        return -1
-    elif gap_y < -0.02:         #obstacle is on the right, so steer left
-        return 1
-    elif heading_error >= 0:      #obstacle is straight ahead, steer toward the point
-        return 1
-    else:
-        return -1
 
 
 #logs the position, heading, obstacle gap, and status for Node-RED and for an Excel plot of the path
@@ -203,45 +178,18 @@ def turn_to(target_heading):
         sleep(0.05)
 
 
-#turns SCUTTLE around 180 deg (after the pickup), then makes the new facing direction the "forward" direction for the path
-def turn_around():
-    global x, y, theta
-    print("Turning around")
-    turn_to(pi)           #spin in place until SCUTTLE faces the opposite way (turns right)
-    sleep(0.5)            #let it settle
-    update_position()     #catch any last bit of movement before resetting
-    x = 0.0               #new frame: SCUTTLE is at the origin
-    y = 0.0               #(drops any small drift from the spin)
-    theta = 0.0           #the way SCUTTLE faces now is theta = 0, so Point A is straight ahead
-    print("Turned around, path frame reset")
-
-
-#drives SCUTTLE to one point while staying on the path and avoiding obstacles
+#drives SCUTTLE to one point, correcting the heading every loop. It only stops if something is in front of it.
 def go_to_point(name, x_goal, y_goal):
     state = "turn"                #start by turning to face the point
-    blocked_start = 0.0
-    clear_until = 0.0
-    turn_start = 0.0
-    back_until = 0.0
-    back_ups = 0
-    recent_gaps = []              #obstacle gaps from the last few loops
-    side = 1
+    stopped = False               #True while SCUTTLE is stopped for an obstacle
 
     while True:
-        update_position()      #updates position of scuttle
+        update_position()
         dx = x_goal - x
         dy = y_goal - y
-        distance = np.sqrt(dx**2 + dy**2)         #distance to the point (m)
-        heading_error = wrap_angle(np.arctan2(dy, dx) - theta)  #angle between SCUTTLE's heading and the point (rad)
-        scan = sensor.get()
-        gap_now, gap_y_now, left_blocked, right_blocked = check_path(scan)   #obstacles in the path and beside SCUTTLE
-
-        #use the closest gap from the last few loops, so one missed LIDAR reading doesn't make SCUTTLE think the path is clear
-        recent_gaps.append((gap_now, gap_y_now))
-        if len(recent_gaps) > gap_memory:
-            recent_gaps.pop(0)
-        gap, gap_y = min(recent_gaps)
-        now = time.monotonic()
+        distance = np.sqrt(dx**2 + dy**2)                        #distance to the point (m)
+        heading_error = wrap_angle(np.arctan2(dy, dx) - theta)   #angle between SCUTTLE's heading and the point (rad)
+        gap = check_path(sensor.get() if use_lidar else None)    #how far the closest obstacle in front is (m)
 
         #made it to the point
         if distance < point_tolerance:
@@ -249,111 +197,38 @@ def go_to_point(name, x_goal, y_goal):
             log_data("Arrived at " + name, gap)
             return
 
+        #stop if something is in front, and stay stopped until it is clear
+        if gap < stop_distance:
+            stopped = True
+        elif gap >= resume_distance:
+            stopped = False
+
+        if stopped:
+            stop_robot()
+            log_data(name + ": stopped for obstacle", gap)
+            print(name, "| STOPPED, obstacle gap:", round(gap, 2))
+            sleep(0.05)
+            continue
+
         x_dot = 0.0
         theta_dot = 0.0
 
-        #STATE 1: turn in place to face the point
+        #turn in place to face the point
         if state == "turn":
             if abs(heading_error) < heading_tolerance:
                 state = "drive"
             else:
                 theta_dot = np.sign(heading_error) * max(min_turn_velocity, min(turn_velocity, k_heading * abs(heading_error)))
 
-        #STATE 2: drive to the point and correct the heading every loop
+        #drive to the point and correct the heading every loop
         if state == "drive":
-            if gap < stop_distance:       #something is right in front of SCUTTLE
-                state = "blocked"
-                blocked_start = now
-                print("Obstacle ahead, waiting")
-            elif abs(heading_error) > pi / 2 and gap >= avoid_distance:   #far off course so turn in place again
+            if abs(heading_error) > pi / 2:        #far off course so turn in place again
                 state = "turn"
             else:
                 x_dot = forward_velocity
                 if distance < slow_down_distance:      #slow down near the point
                     x_dot = forward_velocity * max(0.4, distance / slow_down_distance)
-                theta_dot = k_heading * heading_error   #steer back toward the point
-
-                if gap < avoid_distance:           #obstacle getting close, steer away from it
-                    side = pick_side(gap_y, heading_error)
-                    push = k_avoid * (avoid_distance - gap) / (avoid_distance - stop_distance)
-                    theta_dot = theta_dot + side * push
-                    x_dot = 0.5 * x_dot        #slow down near the obstacle
-
-                theta_dot = float(np.clip(theta_dot, -max_theta_dot, max_theta_dot))
-
-        #STATE 3: stopped for an obstacle (a moving obstacle should leave)
-        elif state == "blocked":
-            if gap >= stop_distance + 0.10:      #the obstacle moved out of the way
-                state = "drive"
-            elif now - blocked_start > wait_time:       #the obstacle is not moving, go around it
-                side = pick_side(gap_y, heading_error)
-                no_room = gap < too_close or (left_blocked and right_blocked)    #turning here could hit something
-                if no_room and back_ups < max_back_ups:      #back up first to make room to turn
-                    state = "back_up"
-                    back_until = now + back_up_time
-                    back_ups += 1
-                    print("Obstacle too close to turn, backing up")
-                elif no_room:                                #already backed up a few times, wait for help
-                    print("Stuck: no room to get around the obstacle. Move the obstacle or SCUTTLE.")
-                    blocked_start = now
-                else:
-                    state = "go_around"
-                    turn_start = now
-                    print("Obstacle did not move, going around")
-
-        #STATE 4: turn in place away from the obstacle until the path is clear
-        elif state == "go_around":
-            if gap >= avoid_distance:
-                state = "clear"
-                clear_until = now + clear_time
-            elif (left_blocked and right_blocked) or now - turn_start > max_turn_time:   #no room to turn, or turned too long
-                if back_ups < max_back_ups:
-                    state = "back_up"
-                    back_until = now + back_up_time
-                    back_ups += 1
-                    print("No room to turn, backing up")
-                else:
-                    state = "blocked"               #wait for someone to move the obstacle
-                    blocked_start = now
-            else:
-                if (side > 0 and left_blocked) or (side < 0 and right_blocked):
-                    side = -side                    #the side is blocked so turn the other way
-                theta_dot = side * turn_velocity
-
-        #STATE 6: back up a little to make room to turn
-        elif state == "back_up":
-            if now > back_until:
-                state = "go_around"
-                turn_start = now
-            else:
-                x_dot = back_up_velocity
-
-        #STATE 5: drive straight for a short time to get past the obstacle
-        elif state == "clear":
-            goal_gap = check_path_toward(scan, heading_error)     #is the way toward the point clear yet?
-            if gap < stop_distance:
-                state = "blocked"
-                blocked_start = now
-            elif now > clear_until and (goal_gap >= avoid_distance or now > clear_until + max_clear_time):
-                state = "drive"             #past the obstacle, steer back toward the point
-                back_ups = 0
-            else:
-                x_dot = forward_velocity
-
-        #don't turn toward something that is right beside SCUTTLE
-        if (left_blocked and theta_dot > 0) or (right_blocked and theta_dot < 0):
-            theta_dot = 0.0
-            if x_dot == 0 and gap >= stop_distance:     #can't turn here, so go slowly forward to get past it
-                x_dot = 0.5 * forward_velocity
-            elif x_dot == 0 and state != "blocked":     #can't turn AND can't go forward, so back up instead of sitting there
-                if back_ups < max_back_ups:
-                    state = "back_up"
-                    back_until = now + back_up_time
-                    back_ups += 1
-                    print("Can't turn here, backing up")
-                else:
-                    state = "blocked"                   #wait for someone to move the obstacle
-                    blocked_start = now
+                theta_dot = float(np.clip(k_heading * heading_error, -max_theta_dot, max_theta_dot))
 
         #send the speeds to the motors
         if x_dot == 0 and theta_dot == 0:
@@ -363,43 +238,49 @@ def go_to_point(name, x_goal, y_goal):
 
         log_data(name + ": " + state, gap)
         print(name, "|", state, "| x:", round(x, 2), "y:", round(y, 2), "theta (deg):", round(np.degrees(theta), 1),
-              "| distance:", round(distance, 2), "| obstacle gap:", round(gap, 2),
-              "| side blocked L/R:", left_blocked, right_blocked)
+              "| distance:", round(distance, 2), "| obstacle gap:", round(gap, 2))
         sleep(0.05)      #keep the loop fast so the encoders are read often
 
 
-#stops at a point, signals the stop, and waits
+#stops at the end of a move, signals the stop, and waits
 def arrive(name, wait):
     stop_robot()
     if name == "Point B":
-        print("Delivery complete at", name)
+        print("Delivery complete at", name, "- waiting", wait, "s for someone to take the object")
         log.stringTmpFile("Delivery complete", "status.txt")
+        #(put the code that releases the object here, if the gripper code doesn't do it)
     else:
-        print("Arrived at", name)
-        log.stringTmpFile("Arrived at " + name, "status.txt")
+        print("Finished move:", name)
+        log.stringTmpFile("Finished move: " + name, "status.txt")
     sleep(wait)
 
 
 if __name__ == "__main__":
 
     #starts the LIDAR (Lab 6)
-    sensor = lidar.Lidar()
-    sensor.connect()
-    processor = sensor.run()
-    sleep(2)                  #let the first scan arrive
+    sensor = None
+    processor = None
+    if use_lidar:
+        sensor = lidar.Lidar()
+        sensor.connect()
+        processor = sensor.run()
+        sleep(2)                  #let the first scan arrive
+        if sensor.get() is None:
+            print("No LIDAR scan. Check the ethernet cable, the ip addr command, and L1_lidar.py.")
+            sensor.kill(processor)
+            raise SystemExit
 
     log.clear_file()                        #clear the old csv file in /tmp
     shaft_old = enc.readShaftPositions()            #first encoder reading
 
     try:
-        turn_around()                       #turn around after the pickup, then start the path
-
-        for point in points:                #go through each point in the path
+        for point in points:                #go through each move to Point B (and back to Point A if return_to_a is True)
             print("Driving to", point[0], "at (", point[1], ",", point[2], ")")
             go_to_point(point[0], point[1], point[2])
             arrive(point[0], point[3])
 
-        turn_to(0.0)           #face the starting direction again (the direction it faced after turning around)
+        if return_to_a:
+            turn_to(0.0)                    #face the starting direction again
         stop_robot()
         log.stringTmpFile("Mission complete", "status.txt")
         print("Mission complete. Final position x:", round(x, 2), "y:", round(y, 2), "theta (deg):", round(np.degrees(theta), 1))
@@ -409,4 +290,5 @@ if __name__ == "__main__":
 
     finally:
         stop_robot()           #stop the motors
-        sensor.kill(processor)      #stop the LIDAR
+        if use_lidar and sensor is not None:
+            sensor.kill(processor)      #stop the LIDAR
