@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery camera</title>
+<style>
+body{margin:0;background:#111827;color:#f3f4f6;font:16px system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:24px}h1{margin:0 0 8px;font-size:28px}
+.muted{color:#aebbd0}.bar,.card{background:#1f2937;border:1px solid #374151;border-radius:12px;padding:18px;margin-top:18px}
+.bar{display:flex;gap:20px;flex-wrap:wrap;align-items:center}.pill{background:#45556b;padding:7px 12px;border-radius:20px;font-weight:700}
+.good{background:#145c3c}.bad{background:#8f2634}.warn{background:#805915}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.card h2{font-size:18px;margin:0 0 12px}
+img{display:block;width:100%;background:#090f18;image-rendering:auto;min-height:120px}#camera{cursor:crosshair}
+dl{display:grid;grid-template-columns:160px 1fr;gap:8px;margin-bottom:0}dt{color:#aebbd0}dd{margin:0;overflow-wrap:anywhere}
+code{background:#101827;padding:3px 5px;border-radius:4px}#error{color:#ffb3bd;white-space:pre-wrap}
+@media(max-width:700px){.grid{grid-template-columns:1fr}main{padding:14px}}
+</style>
+<main>
+<h1>Delivery camera</h1>
+<div class="muted">Camera observations only. Keep the Python program running on the Pi.</div>
+<div class="bar"><span id="status" class="pill">Connecting…</span><span id="source">Waiting for data</span><span id="profile"></span><span id="frame"></span></div>
+<p id="error"></p>
+<div class="grid">
+<section class="card"><h2>Detected objects</h2><img id="camera" alt="Waiting for an annotated camera frame"><p class="muted">Green boxes match the selected profile. Orange boxes mean multiple matches. Click the object to sample its original HSV color.</p><div id="sample">No color sampled yet.</div></section>
+<section class="card"><h2>Color mask</h2><img id="mask" alt="No color mask yet"><p class="muted">The intended colored region should be white; most of the background should be black. Marker mode has no color mask.</p><div id="hsv"></div></section>
+</div>
+<section class="card"><h2>Detection details</h2><dl>
+<dt>Matching objects</dt><dd id="matches">—</dd><dt>Stable target</dt><dd id="stable">—</dd>
+<dt>Horizontal error</dt><dd id="offset">—</dd><dt>Width / image width</dt><dd id="width">—</dd>
+<dt>Marker range</dt><dd id="range">—</dd><dt>Forward depth (Z)</dt><dd id="depth">—</dd>
+<dt>Range status</dt><dd id="range-note">—</dd>
+<dt>Lens calibration</dt><dd id="lens">—</dd>
+<dt>Pickup calibration</dt><dd id="pickup">—</dd></dl>
+<p class="muted">Range is camera-to-marker-center distance, not claw clearance. Color profiles do not produce metric range. A marker ID identifies a printed label. Image alignment does not prove a successful grasp.</p>
+</section>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+async function poll(){
+ try{
+  const response=await fetch('/status.json',{cache:'no-store',signal:AbortSignal.timeout(2500)});
+  if(!response.ok)throw Error('Camera status request failed');
+  const s=await response.json();
+  const age=(Date.now()/1000)-(s.captured_unix||0);
+  const stale=s.viewer_age_s>1.5||age>1.5||age<-.1;
+  const bad=['camera_error','detector_error','frame_timeout','stopped'].includes(s.status);
+  el('status').textContent=stale?'STALE / waiting for frames':s.status;
+  el('status').className='pill '+(stale||bad?'bad':s.stable?'good':'warn');
+  el('source').textContent=s.live_source?'Live camera':'OFFLINE DEMO / image / replay';
+  el('profile').textContent='Target: '+(s.target_name||'—');
+  el('frame').textContent='Frame '+(s.frame_id||0);
+  el('error').textContent=s.error||'';
+  el('matches').textContent=s.target_candidate_count??'—';
+  el('stable').textContent=(!stale&&s.stable)?'Yes':'No';
+  el('offset').textContent=s.target?s.target.horizontal_error.toFixed(3)+' (positive = right)':'—';
+  el('width').textContent=s.target?s.target.width_fraction.toFixed(3):'—';
+  const d=s.target?.distance;
+  const usable=!stale&&!bad&&age>=0&&age<=.5&&s.live_source&&s.camera_calibrated&&s.stable&&
+    s.target_candidate_count===1&&!s.ambiguous&&s.target?.clipped===false&&
+    ['tracking','aligned'].includes(s.status)&&d?.valid===true&&
+    Number.isFinite(d.range_m)&&Number.isFinite(d.depth_m)&&d.depth_m>0&&d.range_m>=d.depth_m-1e-9;
+  el('range').textContent=usable?(d.range_m*100).toFixed(1)+' cm':'Unavailable';
+  el('depth').textContent=usable?(d.depth_m*100).toFixed(1)+' cm':'Unavailable';
+  el('range-note').textContent=usable?'Calibrated estimate; validate with a ruler':
+    stale?'Waiting for fresh frames':!s.camera_calibrated?(s.camera_calibration_note||'Camera not calibrated'):
+    d&&!d.valid?d.reason:'Needs one stable, live ArUco target';
+  el('lens').textContent=s.camera_calibrated?'Loaded (separate from pickup calibration)':'Not calibrated';
+  el('pickup').textContent=s.pickup_calibrated?'Configured; verify on the actual robot':'Not calibrated';
+  el('hsv').textContent=s.hsv_ranges?'Current HSV ranges: '+JSON.stringify(s.hsv_ranges):'Marker profile';
+  const stamp=Date.now();
+  if(s.preview_available)el('camera').src='/preview.jpg?t='+stamp;
+  el('mask').style.display=s.mask_available?'block':'none';
+  if(s.mask_available)el('mask').src='/mask.jpg?t='+stamp;
+ }catch(e){el('range').textContent='Unavailable';el('depth').textContent='Unavailable';el('range-note').textContent='Disconnected';el('status').textContent='DISCONNECTED';el('status').className='pill bad';el('error').textContent='Cannot reach the camera program. Check the Pi terminal. '+e.message;}
+ setTimeout(poll,350);
+}
+el('camera').addEventListener('click',async event=>{
+ const r=event.target.getBoundingClientRect();
+ try{
+  const response=await fetch('/sample?x='+((event.clientX-r.left)/r.width)+'&y='+((event.clientY-r.top)/r.height));
+  if(!response.ok)throw Error(await response.text());
+  const data=await response.json();
+  el('sample').textContent='Sample HSV: ['+data.hsv.join(', ')+']. H: 0–179; S/V: 0–255. '+data.note;
+ }catch(e){el('sample').textContent=e.message;}
+});
+poll();
+</script>
+</html>
