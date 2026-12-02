@@ -49,7 +49,7 @@ VISION_LOG = "/tmp/delivery_vision.log"
 MAX_OBSERVATION_AGE_S = 1.0            # ignore stale detector output
 PICKUP_RANGE_M = 0.25                  # used only if no pickup position was calibrated
 REQUIRE_RANGE = False                  # True = refuse to grab unless range is valid
-STABLE_TIME_S = 1.0                    # object must be "good" this long before grabbing
+STABLE_TIME_S = 0.8                    # object must be "good" this long before grabbing
 DETECTION_TIMEOUT_S = 120              # give up waiting for the object (0 = wait forever)
 
 # Gripper
