@@ -16,7 +16,7 @@ RUN BEFORE STARTING:
     python3 main.py
 
 FILES THAT MUST BE IN THE SAME FOLDER:
-    servo.py, delivery_vision.py (+ vision_core/io/range/web, config.json),
+    servo.py, buzzer.py, delivery_vision.py (+ vision_core/io/range/web, config.json),
     L3_delivery_vic.py (your path file; rename the import below if yours is
     called L3_delivery_path.py)
 """
@@ -33,6 +33,7 @@ import L1_encoder as enc
 import L1_lidar as lidar
 import L1_log as log
 import servo
+import buzzer
 import L3_delivery_vic as path      # <-- your delivery path file (no .py)
 
 # ---------------------------------------------------------------------
@@ -63,33 +64,6 @@ TURN_TIMEOUT_S = 20
 
 # Delivery
 WAIT_AT_DESTINATION_S = 10
-
-# Buzzer: physical pin 36 = GPIO16 (gpiozero uses the GPIO number; active buzzer assumed)
-BUZZER_PIN = 16
-BUZZ_PATTERN = [(0.3, 0.2), (0.3, 0.2), (0.3, 0.2), (1.0, 0.0)]   # (on_s, off_s)
-
-
-# ---------------------------------------------------------------------
-# BUZZER
-# ---------------------------------------------------------------------
-
-def buzz():
-    try:
-        from gpiozero import Buzzer
-        buzzer = Buzzer(BUZZER_PIN)
-    except Exception as exc:
-        print("Buzzer unavailable (" + str(exc) + ") - skipping beep")
-        return
-    try:
-        for on_s, off_s in BUZZ_PATTERN:
-            buzzer.on()
-            sleep(on_s)
-            buzzer.off()
-            sleep(off_s)
-    finally:
-        buzzer.off()
-        buzzer.close()
-
 
 # ---------------------------------------------------------------------
 # VISION
@@ -277,7 +251,7 @@ def main():
         # --- 7. Arrival: buzzer, release, wait ------------------------
         path.stop_robot()
         print("Arrived at destination.")
-        buzz()
+        buzzer.play_song(buzzer.SONG)       # delivery tune on the music buzzer (GPIO16)
         if RELEASE_AT_DESTINATION:
             servo.open_servo()
         print("Waiting", WAIT_AT_DESTINATION_S, "seconds...")
@@ -300,6 +274,7 @@ def main():
         if lidar_proc is not None:
             sensor.kill(lidar_proc)
         servo.cleanup()
+        buzzer.cleanup()
         print("Everything shut down.")
 
 
