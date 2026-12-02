@@ -9,6 +9,11 @@ Camera check, without importing/operating robot hardware:
 Full mission, with an operator placing the object on the pickup platform:
     python3 -u main_camera_fixed.py --vision-dir ./ComputerVision
 
+Graphs for the report:
+    Every full mission is saved to run_logs/mission_<date>_<time>.csv (see L2_datalog.py).
+    After the run finishes (or after Ctrl+C), make the graphs with:
+    python3 plot_mission.py
+
 The camera stays running until this program exits. Do not start a second
 delivery_vision.py process, joystick controller, or route script alongside it.
 """
@@ -25,6 +30,8 @@ import subprocess
 import sys
 import time
 import traceback
+
+import L2_datalog as datalog   # standard library only; saves the run to run_logs/ for plot_mission.py
 
 VISION_JSON = "/tmp/delivery_vision.json"
 VISION_LOG = "/tmp/delivery_vision.log"
@@ -262,6 +269,7 @@ def monitor(vision, args, wait_for_pickup=False):
     gate = ReadyStreak(max_gap=vision.max_gap)
     started = time.monotonic()
     last_message, next_print = None, 0.0
+    seen_logged = wrong_logged = False
     while True:
         if wait_for_pickup and time.monotonic() - started > args.detection_timeout:
             raise TimeoutError("Timed out waiting for a stable pickup target")
@@ -269,6 +277,14 @@ def monitor(vision, args, wait_for_pickup=False):
         ready, why = pickup_decision(state, args.pickup_mode, args.pickup_range_m)
         confirmed = gate.update(state, ready)
         status = state["status"] if state else reason
+        if wait_for_pickup:
+            # Times for the report: when the QR code was first seen and when pickup was confirmed.
+            if state is not None and not seen_logged:
+                datalog.event("marker_seen", f"{time.monotonic() - started:.2f} s after camera check started")
+                seen_logged = True
+            if reason == "wrong_marker_id" and not wrong_logged:
+                datalog.event("wrong_marker", "a marker with a different ID was seen")
+                wrong_logged = True
         label = "READY" if confirmed else "CONFIRMING" if ready else "HOLD"
         message = f"Vision: {status} | pickup: {label} | {why}"
         if message != last_message or time.monotonic() >= next_print:
@@ -276,6 +292,7 @@ def monitor(vision, args, wait_for_pickup=False):
             last_message, next_print = message, time.monotonic() + 2
         if confirmed and wait_for_pickup:
             print("Pickup condition confirmed on consecutive fresh frames.", flush=True)
+            datalog.event("pickup_confirmed", f"{time.monotonic() - started:.2f} s after camera check started")
             return
         time.sleep(0.05)
 
@@ -295,6 +312,7 @@ def turn_in_place(path, enc):
     try:
         while True:
             path.update_position()
+            path.record_row("Turn 180: turning", None)     # saved for the heading graph
             turned += path.wrap_angle(path.theta - last_theta)
             last_theta = path.theta
             remaining = TURN_ANGLE - TURN_DIRECTION * turned
@@ -309,6 +327,7 @@ def turn_in_place(path, enc):
         path.stop_robot()
     time.sleep(0.5)
     print(f"Turn complete ({math.degrees(turned):.1f} degrees)", flush=True)
+    datalog.event("turn_complete", f"{math.degrees(turned):.1f} deg")
 
 
 def drive_route(path, route, sensor):
@@ -321,6 +340,8 @@ def run_mission(vision, args):
     # Lazy imports ensure --vision-only never initializes motor/servo GPIO.
     modules = {}
     sensor = processor = None
+    completed = False
+    datalog.start("mission")       # run_logs/mission_<date>_<time>.csv
     try:
         for name in ("servo", "buzzer", "L1_encoder", "L1_lidar", "L1_log", "L3_delivery_vic"):
             modules[name] = importlib.import_module(name)
@@ -328,11 +349,14 @@ def run_mission(vision, args):
         enc, lidar, log = modules["L1_encoder"], modules["L1_lidar"], modules["L1_log"]
         path = modules["L3_delivery_vic"]
         path.stop_robot()
+        path.log_settings(path.points + [["Start", 0.0, 0.0]])
+        datalog.set_phase("pickup")
         print("Opening gripper. Place the marked object on the platform.", flush=True)
         servo.open_servo(smooth=False)
         monitor(vision, args, wait_for_pickup=True)
         print("Closing gripper...", flush=True)
         servo.close_servo()
+        datalog.event("gripper_closed")
         time.sleep(GRIP_SETTLE_S)
         # Keep the camera and browser preview running throughout the mission.
         sensor = lidar.Lidar()
@@ -340,21 +364,35 @@ def run_mission(vision, args):
         processor = sensor.run()
         time.sleep(2.0)
         log.clear_file()
+        datalog.set_phase("turn")
         turn_in_place(path, enc)
         # The original route's +x direction starts AFTER the 180-degree turn.
         path.x = path.y = path.theta = 0.0
         path.shaft_old = enc.readShaftPositions()
+        datalog.set_phase("outbound")
         drive_route(path, path.points, sensor)
         path.stop_robot()
         print("Arrived at destination.", flush=True)
+        datalog.event("arrived_destination")
+        datalog.set_phase("dropoff")
+        datalog.event("buzzer_song")
         buzzer.play_song(buzzer.SONG)
         servo.open_servo()
+        datalog.event("gripper_opened")
         time.sleep(WAIT_AT_DESTINATION_S)
         return_route = list(reversed(path.points[:-1])) + [["Start", 0.0, 0.0]]
+        datalog.set_phase("return")
         drive_route(path, return_route, sensor)
         path.stop_robot()
         print("Mission complete.", flush=True)
+        datalog.event("mission_complete", f"odometry end point x={path.x:.3f} y={path.y:.3f}")
+        completed = True
     finally:
+        if not completed:
+            datalog.event("mission_stopped", "stopped before the mission finished (Ctrl+C or error)")
+        datalog.stop()
+        if datalog.path():
+            print("Mission data saved to", datalog.path(), "-> run: python3 plot_mission.py", flush=True)
         path = modules.get("L3_delivery_vic")
         if path is not None:
             cleanup_call("motors", path.stop_robot)
