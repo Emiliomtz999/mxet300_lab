@@ -1,0 +1,347 @@
+[
+  {
+    "id": "b7ca270000000001",
+    "type": "tab",
+    "label": "Delivery Camera v3 - Range",
+    "disabled": false,
+    "info": "Delivery Camera v3 - calibrated marker range. Classic node-red-dashboard.\nRun python -u delivery_vision.py --source 0 --target package_7 --web on this Pi.\nSee DISTANCE_SETUP.md: print the calibration board, capture varied views with calibrate_camera.py, then restart the detector.\nThe package_7 marker black-square side is 0.06 m; the dictionary remains DICT_4X4_50 and ID remains 7.\nImport this flow and Deploy. Select Delivery Camera Range on /ui. Disable the old camera monitor flow to avoid duplicate polling. This flow has new node IDs.\nMatch EXPECTED_TARGET in the summary function to the Python target (currently package_7).\nRange is camera-to-marker-center distance. Z is forward optical depth. Neither is claw clearance.\nRange is shown only for a fresh stable single live marker and a valid calibrated pose. Loss, errors, ambiguity and stale data clear the displayed range.\nThis flow does not start Python and has no motor/claw commands.\nFiles: /tmp/delivery_vision.json, /tmp/delivery_preview.jpg, /tmp/delivery_mask.jpg. Both processes must see the same filesystem.\nThe ArUco color mask is black because marker detection does not use the color mask.\nUse vision_io.read_range on the same Pi for freshness-checked metric observations; image alignment is separate from lens calibration.\n",
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000002",
+    "type": "comment",
+    "name": "Run updated Python on this Pi; open /ui > Delivery Camera",
+    "info": "Delivery Camera v3 - calibrated marker range. Classic node-red-dashboard.\nRun python -u delivery_vision.py --source 0 --target package_7 --web on this Pi.\nSee DISTANCE_SETUP.md: print the calibration board, capture varied views with calibrate_camera.py, then restart the detector.\nThe package_7 marker black-square side is 0.06 m; the dictionary remains DICT_4X4_50 and ID remains 7.\nImport this flow and Deploy. Select Delivery Camera Range on /ui. Disable the old camera monitor flow to avoid duplicate polling. This flow has new node IDs.\nMatch EXPECTED_TARGET in the summary function to the Python target (currently package_7).\nRange is camera-to-marker-center distance. Z is forward optical depth. Neither is claw clearance.\nRange is shown only for a fresh stable single live marker and a valid calibrated pose. Loss, errors, ambiguity and stale data clear the displayed range.\nThis flow does not start Python and has no motor/claw commands.\nFiles: /tmp/delivery_vision.json, /tmp/delivery_preview.jpg, /tmp/delivery_mask.jpg. Both processes must see the same filesystem.\nThe ArUco color mask is black because marker detection does not use the color mask.\nUse vision_io.read_range on the same Pi for freshness-checked metric observations; image alignment is separate from lens calibration.\n",
+    "x": 400,
+    "y": 60,
+    "z": "b7ca270000000001",
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000003",
+    "type": "inject",
+    "name": "Read every 0.5 s",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "0.5",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 150,
+    "y": 180,
+    "wires": [
+      [
+        "b7ca270000000004",
+        "b7ca27000000000a",
+        "b7ca27000000000e"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca270000000004",
+    "type": "file in",
+    "name": "Read camera status",
+    "filename": "/tmp/delivery_vision.json",
+    "filenameType": "str",
+    "format": "utf8",
+    "chunk": false,
+    "sendError": true,
+    "encoding": "utf8",
+    "allProps": false,
+    "x": 390,
+    "y": 180,
+    "wires": [
+      [
+        "b7ca270000000005"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca270000000005",
+    "type": "json",
+    "name": "Parse status JSON",
+    "property": "payload",
+    "action": "obj",
+    "pretty": false,
+    "x": 610,
+    "y": 180,
+    "wires": [
+      [
+        "b7ca270000000006"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca270000000006",
+    "type": "function",
+    "name": "Summarize camera status",
+    "func": "// Monitoring only. Match this name to the Python --target argument.\nconst EXPECTED_TARGET = \"package_7\";\nconst MAX_AGE_SECONDS = 0.5;\nconst s = msg.payload;\nconst p = {status:\"unavailable\", reason:\"\", expected_target:EXPECTED_TARGET,\n observed_target:null, reported_status:null, fresh:false, live:false,\n stable_target:false, detected_stable:false, candidate_count:null,\n horizontal_error:null, width_fraction:null, image_aligned:false,\n pickup_calibrated:false, frame_age_s:null, frame_id:null,\n camera_calibrated:false, range_m:null, depth_m:null, range_note:\"No usable range\",\n captured_unix:null, monitor_updated_ms:Date.now()};\nfunction finish() {\n const failed=[\"unavailable\",\"invalid_data\",\"wrong_target\",\"stale\",\"invalid_target\",\"camera_error\",\"detector_error\",\"frame_timeout\",\"stopped\"].includes(p.status);\n node.status({fill:p.stable_target?\"green\":failed?\"red\":\"yellow\",shape:p.stable_target?\"dot\":\"ring\",text:p.status});\n flow.set(\"camera_v3_summary\",p);\n return {topic:\"Delivery camera\",payload:p};\n}\nif(msg.error){p.reason=\"Cannot read/parse status: \"+(msg.error.message||\"file/JSON error\");return finish();}\nif(!s||typeof s!==\"object\"||Array.isArray(s)||s.schema_version!==1||\n typeof s.status!==\"string\"||typeof s.captured_unix!==\"number\"||!Number.isFinite(s.captured_unix)){\n p.status=\"invalid_data\";p.reason=\"Expected detector status, not config.json.\";return finish();\n}\np.observed_target=s.target_name;p.reported_status=s.status;p.live=s.live_source===true;\np.frame_id=s.frame_id;p.captured_unix=s.captured_unix;\nconst age=Date.now()/1000-s.captured_unix;\np.frame_age_s=Math.round(age*1000)/1000;p.fresh=age>=0&&age<=MAX_AGE_SECONDS;\np.candidate_count=Number.isInteger(s.target_candidate_count)?s.target_candidate_count:null;\np.pickup_calibrated=s.pickup_calibrated===true;\np.camera_calibrated=s.camera_calibrated===true;\np.range_note=s.camera_calibration_note||\"Camera calibration not loaded\";\nif(s.target_name!==EXPECTED_TARGET){p.status=\"wrong_target\";p.reason=\"Match EXPECTED_TARGET to Python's --target.\";return finish();}\nif(!p.fresh){p.status=\"stale\";p.reason=\"No fresh frames. Check the Python terminal. Last status: \"+s.status+(s.error?\"; \"+s.error:\"\");return finish();}\nconst t=s.target;\nconst geometry=t&&t.name===EXPECTED_TARGET&&Array.isArray(t.center_px)&&t.center_px.length===2&&\n t.center_px.every(v=>typeof v===\"number\"&&Number.isFinite(v)&&v>=0)&&\n typeof t.horizontal_error===\"number\"&&Number.isFinite(t.horizontal_error)&&Math.abs(t.horizontal_error)<=1&&\n typeof t.width_fraction===\"number\"&&Number.isFinite(t.width_fraction)&&t.width_fraction>0&&t.width_fraction<=1;\nconst one=Boolean(s.target_visible===true&&s.ambiguous===false&&s.target_candidate_count===1&&geometry);\nif(one){p.horizontal_error=t.horizontal_error;p.width_fraction=t.width_fraction;}\np.detected_stable=one&&s.stable===true&&[\"tracking\",\"aligned\"].includes(s.status);\np.stable_target=p.live&&p.detected_stable;\np.image_aligned=p.stable_target&&s.status===\"aligned\"&&s.aligned_for_pickup===true&&p.pickup_calibrated&&t.clipped===false;\nconst d=t&&t.distance;\nif(p.stable_target&&p.camera_calibrated&&t.method===\"aruco\"&&t.clipped===false&&d&&d.valid===true&&\n typeof d.range_m===\"number\"&&Number.isFinite(d.range_m)&&\n typeof d.depth_m===\"number\"&&Number.isFinite(d.depth_m)&&d.depth_m>0&&d.range_m>=d.depth_m-1e-9&&\n typeof d.reprojection_error_px===\"number\"&&Number.isFinite(d.reprojection_error_px)&&d.reprojection_error_px>=0&&d.reprojection_error_px<=2){\n p.range_m=d.range_m;p.depth_m=d.depth_m;p.range_note=\"Calibrated estimate; camera to marker center\";\n}else if(p.camera_calibrated){p.range_note=d&&d.valid===false?d.reason:\"Needs one stable live ArUco target\";}\np.status=s.status;\np.reason=s.error||(p.live?\"Live camera observation\":\"OFFLINE demo/image/replay; not a live robot observation\");\nif([\"tracking\",\"aligned\"].includes(s.status)&&!p.detected_stable){p.status=\"invalid_target\";p.reason=\"Inconsistent target fields.\";}\nelse if(!p.live&&![\"camera_error\",\"detector_error\",\"stopped\",\"frame_timeout\"].includes(s.status)){p.status=\"offline_demo_or_replay\";}\nreturn finish();",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 850,
+    "y": 180,
+    "wires": [
+      [
+        "b7ca270000000007",
+        "b7ca270000000008"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca270000000007",
+    "type": "debug",
+    "name": "Camera summary",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 1120,
+    "y": 140,
+    "z": "b7ca270000000001",
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000009",
+    "type": "catch",
+    "name": "Status file / JSON error",
+    "scope": [
+      "b7ca270000000004",
+      "b7ca270000000005"
+    ],
+    "uncaught": false,
+    "x": 600,
+    "y": 240,
+    "wires": [
+      [
+        "b7ca270000000006"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca270000000014",
+    "type": "ui_tab",
+    "name": "Delivery Camera Range",
+    "icon": "camera_alt",
+    "order": 20,
+    "disabled": false,
+    "hidden": false,
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000015",
+    "type": "ui_group",
+    "name": "Status",
+    "tab": "b7ca270000000014",
+    "order": 1,
+    "disp": true,
+    "width": "12",
+    "collapse": false,
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000016",
+    "type": "ui_group",
+    "name": "Annotated camera",
+    "tab": "b7ca270000000014",
+    "order": 2,
+    "disp": true,
+    "width": "6",
+    "collapse": false,
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000017",
+    "type": "ui_group",
+    "name": "Color mask",
+    "tab": "b7ca270000000014",
+    "order": 3,
+    "disp": true,
+    "width": "6",
+    "collapse": false,
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000008",
+    "type": "ui_template",
+    "name": "Camera status on /ui",
+    "group": "b7ca270000000015",
+    "order": 1,
+    "width": "0",
+    "height": "8",
+    "format": "<div style=\"padding:10px;line-height:1.6\">\n<strong ng-if=\"disconnected\" style=\"color:#ef6c62\">NO DASHBOARD UPDATES</strong>\n<div ng-if=\"!disconnected\">\n<strong>{{msg.payload.status}}</strong> \u2014 {{msg.payload.live ? 'Live camera' : 'OFFLINE / not live'}}\n<div>{{msg.payload.reason}}</div>\n<div>Target: {{msg.payload.observed_target || 'waiting'}} | Detector: {{msg.payload.reported_status || 'waiting'}} | Frame: {{msg.payload.frame_id}}</div>\n<div>Matches: {{msg.payload.candidate_count}} | Stable detection: {{msg.payload.detected_stable ? 'yes' : 'no'}} | Age: {{msg.payload.frame_age_s}} s</div>\n<div>Horizontal error: {{msg.payload.horizontal_error}} | Relative width: {{msg.payload.width_fraction}}</div>\n<div ng-if=\"msg.payload.range_m !== null\"><strong>Marker range: {{msg.payload.range_m * 100 | number:1}} cm</strong> | Forward depth: {{msg.payload.depth_m * 100 | number:1}} cm</div>\n<div ng-if=\"msg.payload.range_m === null\">Marker range: unavailable</div>\n<div>{{msg.payload.range_note}}</div>\n<div>Lens calibration: {{msg.payload.camera_calibrated ? 'loaded' : 'not calibrated'}}. Range is not claw clearance.</div>\n<div>Pickup image calibration: {{msg.payload.pickup_calibrated ? 'configured' : 'not calibrated'}}</div>\n</div>\n<div style=\"opacity:.75\">Keep Python running. This dashboard does not start the camera. The direct :8081 viewer supports HSV sampling.</div>\n</div><script>\n(function(scope){\n let last=0;\n scope.$watch('msg',function(msg){if(msg){last=Date.now();scope.disconnected=false;}});\n const timer=setInterval(function(){scope.$evalAsync(function(){scope.disconnected=!last||Date.now()-last>2000;});},500);\n scope.$on('$destroy',function(){clearInterval(timer);});\n})(scope);\n</script>",
+    "storeOutMessages": false,
+    "fwdInMessages": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 1130,
+    "y": 220,
+    "z": "b7ca270000000001",
+    "wires": []
+  },
+  {
+    "id": "b7ca27000000000a",
+    "type": "file in",
+    "name": "Read camera JPEG",
+    "filename": "/tmp/delivery_preview.jpg",
+    "filenameType": "str",
+    "format": "",
+    "chunk": false,
+    "sendError": true,
+    "encoding": "utf8",
+    "allProps": false,
+    "x": 390,
+    "y": 360,
+    "wires": [
+      [
+        "b7ca27000000000b"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca27000000000b",
+    "type": "function",
+    "name": "Camera image for dashboard",
+    "func": "const p=flow.get(\"camera_v3_summary\");\nconst age=p&&typeof p.captured_unix===\"number\"?Date.now()/1000-p.captured_unix:Infinity;\nconst blocked=!p||!p.fresh||age<0||age>0.5||[\"unavailable\",\"invalid_data\",\"wrong_target\",\"stale\",\"invalid_target\",\"camera_error\",\"detector_error\",\"stopped\",\"frame_timeout\"].includes(p.status);\nif(msg.error)return {payload:{image:null,note:\"Cannot read image: \"+(msg.error.message||\"file error\")}};\nif(blocked)return {payload:{image:null,note:\"Waiting for a fresh camera/demo frame. Check status above.\"}};\nif(!Buffer.isBuffer(msg.payload))return {payload:{image:null,note:\"Set File in output to a single Buffer.\"}};\nreturn {payload:{image:\"data:image/jpeg;base64,\"+msg.payload.toString(\"base64\"),note:p.live?\"Live camera snapshot\":\"OFFLINE demo / replay snapshot\"}};",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 700,
+    "y": 360,
+    "wires": [
+      [
+        "b7ca27000000000c"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca27000000000c",
+    "type": "ui_template",
+    "name": "Camera image on /ui",
+    "group": "b7ca270000000016",
+    "order": 1,
+    "width": "0",
+    "height": "6",
+    "format": "<div style=\"padding:8px\"><p ng-if=\"disconnected\">NO DASHBOARD UPDATES</p><div ng-if=\"!disconnected\"><div>{{msg.payload.note}}</div><img ng-if=\"msg.payload.image\" ng-src=\"{{msg.payload.image}}\" style=\"width:100%;height:auto\" alt=\"Camera preview\"></div></div><script>\n(function(scope){\n let last=0;\n scope.$watch('msg',function(msg){if(msg){last=Date.now();scope.disconnected=false;}});\n const timer=setInterval(function(){scope.$evalAsync(function(){scope.disconnected=!last||Date.now()-last>2000;});},500);\n scope.$on('$destroy',function(){clearInterval(timer);});\n})(scope);\n</script>",
+    "storeOutMessages": false,
+    "fwdInMessages": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 1070,
+    "y": 360,
+    "z": "b7ca270000000001",
+    "wires": []
+  },
+  {
+    "id": "b7ca27000000000d",
+    "type": "catch",
+    "name": "Camera image file error",
+    "scope": [
+      "b7ca27000000000a"
+    ],
+    "uncaught": false,
+    "x": 400,
+    "y": 420,
+    "wires": [
+      [
+        "b7ca27000000000b"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca27000000000e",
+    "type": "file in",
+    "name": "Read mask JPEG",
+    "filename": "/tmp/delivery_mask.jpg",
+    "filenameType": "str",
+    "format": "",
+    "chunk": false,
+    "sendError": true,
+    "encoding": "utf8",
+    "allProps": false,
+    "x": 390,
+    "y": 520,
+    "wires": [
+      [
+        "b7ca27000000000f"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca27000000000f",
+    "type": "function",
+    "name": "Mask image for dashboard",
+    "func": "const p=flow.get(\"camera_v3_summary\");\nconst age=p&&typeof p.captured_unix===\"number\"?Date.now()/1000-p.captured_unix:Infinity;\nconst blocked=!p||!p.fresh||age<0||age>0.5||[\"unavailable\",\"invalid_data\",\"wrong_target\",\"stale\",\"invalid_target\",\"camera_error\",\"detector_error\",\"stopped\",\"frame_timeout\"].includes(p.status);\nif(msg.error)return {payload:{image:null,note:\"Cannot read image: \"+(msg.error.message||\"file error\")}};\nif(blocked)return {payload:{image:null,note:\"Waiting for a fresh camera/demo frame. Check status above.\"}};\nif(!Buffer.isBuffer(msg.payload))return {payload:{image:null,note:\"Set File in output to a single Buffer.\"}};\nreturn {payload:{image:\"data:image/jpeg;base64,\"+msg.payload.toString(\"base64\"),note:p.live?\"Live camera snapshot\":\"OFFLINE demo / replay snapshot\"}};",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 700,
+    "y": 520,
+    "wires": [
+      [
+        "b7ca270000000010"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  },
+  {
+    "id": "b7ca270000000010",
+    "type": "ui_template",
+    "name": "Mask image on /ui",
+    "group": "b7ca270000000017",
+    "order": 1,
+    "width": "0",
+    "height": "6",
+    "format": "<div style=\"padding:8px\"><p ng-if=\"disconnected\">NO DASHBOARD UPDATES</p><div ng-if=\"!disconnected\"><div>{{msg.payload.note}}</div><img ng-if=\"msg.payload.image\" ng-src=\"{{msg.payload.image}}\" style=\"width:100%;height:auto\" alt=\"Mask preview\"></div></div><script>\n(function(scope){\n let last=0;\n scope.$watch('msg',function(msg){if(msg){last=Date.now();scope.disconnected=false;}});\n const timer=setInterval(function(){scope.$evalAsync(function(){scope.disconnected=!last||Date.now()-last>2000;});},500);\n scope.$on('$destroy',function(){clearInterval(timer);});\n})(scope);\n</script>",
+    "storeOutMessages": false,
+    "fwdInMessages": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 1070,
+    "y": 520,
+    "z": "b7ca270000000001",
+    "wires": []
+  },
+  {
+    "id": "b7ca270000000011",
+    "type": "catch",
+    "name": "Mask image file error",
+    "scope": [
+      "b7ca27000000000e"
+    ],
+    "uncaught": false,
+    "x": 400,
+    "y": 580,
+    "wires": [
+      [
+        "b7ca27000000000f"
+      ]
+    ],
+    "z": "b7ca270000000001"
+  }
+]
