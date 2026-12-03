@@ -25,6 +25,7 @@ import L2_vector as vec
 import L2_kinematics as kin
 import L2_inverse_kinematics as ik
 import L2_speed_control as sc
+import buzzer
 
 
 pi = np.pi
@@ -38,10 +39,11 @@ pi = np.pi
 # Final:   another 1.0 m to the right of Point B.
 # ---------------------------------------------------------------------
 
+
 points = [
     ["Point A", 1.3, 0.0],
-    ["Point B", 1.3, -1.5],
-    ["Final destination", 1.3, -2.5],
+    ["Point B", 1.3, -2.2],
+    ["Final destination", 0.7, -2.2],
 ]
 
 # ---------------------------------------------------------------------
@@ -258,6 +260,8 @@ def go_to_point(name, x_goal, y_goal, sensor):
             clear_scan_count = 0
             stop_robot()
             print("Obstacle detected. SCUTTLE is waiting.")
+            buzzer.beep_times(3) 
+
 
         if state == "blocked":
             # Stay stopped until the obstacle has moved far enough away.

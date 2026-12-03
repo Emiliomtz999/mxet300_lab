@@ -41,7 +41,7 @@ SERVO_CHANNEL = 0    # which PCA9685 output (0-15) the servo is plugged into
 CLOSED_ANGLE = 2     # degrees when "closed"
 OPEN_ANGLE = 38      # degrees when "fully open"
 
-MIN_PULSE_US = 500   # pulse width at 0 degrees   (tune per servo: 500-1000)
+MIN_PULSE_US = 600   # pulse width at 0 degrees   (tune per servo: 500-1000)
 MAX_PULSE_US = 2400  # pulse width at 180 degrees (tune per servo: 2000-2500)
 SERVO_RANGE = 180    # total travel of your servo in degrees (180 or 270, etc.)
 
@@ -189,12 +189,8 @@ def cleanup():
 if __name__ == "__main__":
     # Runs only when you do:  python3 servo.py   (a quick test sweep)
     try:
-        close_servo(smooth=False)
-        time.sleep(1)
-        open_servo(25)
+        close_servo()
         time.sleep(1)
         open_servo(100)
-        time.sleep(1)
-        close_servo()
     finally:
         cleanup()

@@ -43,7 +43,8 @@ import L3_delivery_vic as path      # <-- your delivery path file (no .py)
 # Vision
 VISION_SCRIPT = Path(__file__).with_name("delivery_vision.py")
 VISION_SOURCE = "0"                    # camera index
-VISION_TARGET = "lab_color"            # profile name in config.json (use your QR/marker profile)
+VISION_TARGET = "package_7"            # profile name in config.json
+VISION_WEB = True                      # True = same as running with --web (browser preview on port 8081)
 VISION_JSON = "/tmp/delivery_vision.json"
 VISION_LOG = "/tmp/delivery_vision.log"
 MAX_OBSERVATION_AGE_S = 1.0            # ignore stale detector output
@@ -53,7 +54,7 @@ STABLE_TIME_S = 1.0                    # object must be "good" this long before 
 DETECTION_TIMEOUT_S = 120              # give up waiting for the object (0 = wait forever)
 
 # Gripper
-GRIP_SETTLE_S = 1.0                    # let the gripper finish closing before moving
+GRIP_SETTLE_S = 1.0                  # let the gripper finish closing before moving
 RELEASE_AT_DESTINATION = True          # open gripper at drop-off so the item can be taken
 
 # Turn
@@ -75,6 +76,8 @@ def start_vision():
            "--target", VISION_TARGET,
            "--output", VISION_JSON,
            "--preview", "", "--mask-preview", ""]
+    if VISION_WEB:
+        cmd.append("--web")
     logfile = open(VISION_LOG, "w")
     proc = subprocess.Popen(cmd, stdout=logfile, stderr=subprocess.STDOUT)
     return proc, logfile
@@ -137,7 +140,12 @@ def wait_for_object(proc):
 
     while True:
         if proc.poll() is not None:
-            raise RuntimeError("Vision process exited. See " + VISION_LOG)
+            try:
+                with open(VISION_LOG) as f:
+                    tail = "".join(f.readlines()[-15:])
+            except OSError:
+                tail = "(no log)"
+            raise RuntimeError("Vision process exited. Last log lines:\n" + tail)
         if DETECTION_TIMEOUT_S and time.monotonic() - started > DETECTION_TIMEOUT_S:
             raise TimeoutError("No object detected within timeout")
 

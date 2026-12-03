@@ -1,406 +1,317 @@
 #!/usr/bin/env python3
-"""SCUTTLE delivery mission with a managed camera subprocess.
-
-Put this file in basics, beside servo.py, buzzer.py and L3_delivery_vic.py.
-Keep the camera package together in ComputerVision (or use --vision-dir).
-
-Camera check, without importing/operating robot hardware:
-    python3 -u main_camera_fixed.py --vision-dir ./ComputerVision --vision-only
-Full mission, with an operator placing the object on the pickup platform:
-    python3 -u main_camera_fixed.py --vision-dir ./ComputerVision
-
-The camera stays running until this program exits. Do not start a second
-delivery_vision.py process, joystick controller, or route script alongside it.
 """
-import argparse
-import importlib
-import importlib.util
+main.py - SCUTTLE delivery mission
+
+Sequence:
+  1. Open gripper
+  2. Run camera detector, wait for the QR-coded object on the platform
+  3. Close gripper (pick up)
+  4. Rotate 180 degrees
+  5. Drive the delivery path (LIDAR stop-and-wait on obstacles)
+  6. Buzzer, open gripper, wait 10 s
+  7. Drive back to the start point
+
+RUN BEFORE STARTING:
+    sudo ip addr add 192.168.6.2/24 dev eth0
+    python3 main.py
+
+FILES THAT MUST BE IN THE SAME FOLDER:
+    servo.py, buzzer.py, delivery_vision.py (+ vision_core/io/range/web, config.json),
+    L3_delivery_vic.py (your path file; rename the import below if yours is
+    called L3_delivery_path.py)
+"""
 import json
-import math
-from pathlib import Path
-import shlex
-import shutil
-import signal
 import subprocess
 import sys
 import time
-import traceback
+from pathlib import Path
+from time import sleep
 
+import numpy as np
+
+import L1_encoder as enc
+import L1_lidar as lidar
+import L1_log as log
+import servo
+import buzzer
+import L3_delivery_vic as path      # <-- your delivery path file (no .py)
+
+# ---------------------------------------------------------------------
+# SETTINGS
+# ---------------------------------------------------------------------
+
+# Vision
+VISION_SCRIPT = Path(__file__).with_name("delivery_vision.py")
+VISION_SOURCE = "0"                    # camera index
+VISION_TARGET = "package_7"            # profile name in config.json
+VISION_WEB = True                      # True = same as running with --web (browser preview on port 8081)
 VISION_JSON = "/tmp/delivery_vision.json"
 VISION_LOG = "/tmp/delivery_vision.log"
-MAX_OBSERVATION_AGE_S = 0.5
-STABLE_TIME_S = 1.0
-GRIP_SETTLE_S = 1.0
-WAIT_AT_DESTINATION_S = 10
-TURN_ANGLE = math.pi
-TURN_DIRECTION = 1
-TURN_TOLERANCE = 0.06
+MAX_OBSERVATION_AGE_S = 1.0            # ignore stale detector output
+PICKUP_RANGE_M = 0.25                  # used only if no pickup position was calibrated
+REQUIRE_RANGE = False                  # True = refuse to grab unless range is valid
+STABLE_TIME_S = 1.0                    # object must be "good" this long before grabbing
+DETECTION_TIMEOUT_S = 120              # give up waiting for the object (0 = wait forever)
+
+# Approach (creep forward so the gripper reaches the object)
+APPROACH_DISTANCE_M = 3 * 0.0254       # 2 inches
+APPROACH_SPEED = 0.10                  # m/s (slow and gentle)
+APPROACH_TIMEOUT_S = 6
+
+# Gripper
+GRIP_SETTLE_S = 1.0                    # let the gripper finish closing before moving
+RELEASE_AT_DESTINATION = True          # open gripper at drop-off so the item can be taken
+
+# Turn
+TURN_ANGLE = np.pi                     # 180 degrees
+TURN_DIRECTION = 1                     # +1 = left (CCW), -1 = right (CW)
+TURN_TOLERANCE = 0.06                  # rad
 TURN_TIMEOUT_S = 20
 
+# Delivery
+WAIT_AT_DESTINATION_S = 10
 
-def positive_number(value):
-    number = float(value)
-    if not math.isfinite(number) or number <= 0:
-        raise argparse.ArgumentTypeError("must be a finite positive number")
-    return number
+# ---------------------------------------------------------------------
+# VISION
+# ---------------------------------------------------------------------
 
-
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--vision-dir", type=Path, help="Folder containing delivery_vision.py and config.json")
-    parser.add_argument("--vision-source", default="0")
-    parser.add_argument("--vision-target", default="package_7")
-    parser.add_argument("--vision-python", default=sys.executable,
-                        help="Camera Python interpreter; defaults to the interpreter running this file")
-    parser.add_argument("--vision-only", action="store_true", help="Monitor camera; do not import or use robot hardware")
-    parser.add_argument("--web-port", type=int, default=8081)
-    parser.add_argument("--pickup-mode", choices=("presence", "aligned", "range"), default="presence",
-                        help="presence: operator places object on platform; aligned: calibrated image pose; range: distance threshold")
-    parser.add_argument("--pickup-range-m", type=positive_number, default=0.25)
-    parser.add_argument("--detection-timeout", type=positive_number, default=120,
-                        help="Seconds to wait during a full mission; vision-only runs until Ctrl+C")
-    args = parser.parse_args(argv)
-    if not 1 <= args.web_port <= 65535:
-        parser.error("--web-port must be from 1 to 65535")
-    return args
+def start_vision():
+    cmd = [sys.executable, "-u", str(VISION_SCRIPT),
+           "--source", VISION_SOURCE,
+           "--target", VISION_TARGET,
+           "--output", VISION_JSON]      # default preview JPEGs in /tmp feed Node-RED
+    if VISION_WEB:
+        cmd.append("--web")
+    logfile = open(VISION_LOG, "w")
+    proc = subprocess.Popen(cmd, stdout=logfile, stderr=subprocess.STDOUT)
+    return proc, logfile
 
 
-def resolve_vision_dir(requested, base=None):
-    base = Path(__file__).resolve().parent if base is None else Path(base)
-    if requested is not None:
-        folder = requested.expanduser().resolve()
-    else:
-        candidates = [base, base / "ComputerVision", base / "computer_vision", base / "computer_vision_1"]
-        found = [p for p in candidates if (p / "delivery_vision.py").is_file()]
-        if len(found) != 1:
-            raise ValueError("Specify --vision-dir: could not choose one camera folder. Found: " + str(found))
-        folder = found[0]
-    required = ("delivery_vision.py", "config.json", "vision_core.py", "vision_io.py",
-                "vision_range.py", "vision_web.py", "viewer.html")
-    missing = [name for name in required if not (folder / name).is_file()]
-    if missing:
-        raise FileNotFoundError(f"Incomplete camera folder {folder}: missing {', '.join(missing)}")
-    return folder
+def stop_vision(proc, logfile):
+    if proc is None:
+        return
+    if proc.poll() is None:
+        proc.terminate()                # detector handles SIGTERM cleanly
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    if logfile is not None:
+        logfile.close()
 
 
-def load_reader(folder):
-    # vision_io uses only the standard library, so the mission interpreter
-    # does not need OpenCV when --vision-python selects a separate environment.
-    spec = importlib.util.spec_from_file_location("_mission_vision_io", folder / "vision_io.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.read_target
-
-
-def read_json(path):
+def read_observation():
+    """Return the detector's latest JSON if it is fresh and live, else None."""
     try:
-        value = json.loads(Path(path).read_text())
-        return value if isinstance(value, dict) else {}
+        with open(VISION_JSON) as f:
+            state = json.load(f)
     except (OSError, ValueError):
-        return {}
+        return None
+
+    if not state.get("live_source"):
+        return None
+    if state.get("error"):
+        return None
+    if time.time() - state.get("captured_unix", 0) > MAX_OBSERVATION_AGE_S:
+        return None
+    return state
 
 
-class VisionRunner:
-    def __init__(self, args, folder):
-        self.args, self.folder = args, folder
-        self.config = json.loads((folder / "config.json").read_text())
-        self.profile = self.config["profiles"][args.vision_target]
-        self.reader = load_reader(folder)
-        self.proc = self.log = None
-        self.session = None
-        self.previous_session = None
-        self.started = None
-        self.max_age = min(MAX_OBSERVATION_AGE_S, float(self.config.get("max_frame_age_s", 0.5)))
-        self.max_gap = float(self.config.get("max_frame_gap_s", 0.4))
+def object_ready(state):
+    """True when the object is stably detected and in position to grab.
 
-    def command(self):
-        # Do not resolve interpreter symlinks: that can bypass a virtualenv.
-        interpreter = self.args.vision_python
-        if "/" in interpreter:
-            interpreter = str(Path(interpreter).expanduser().absolute())
-        else:
-            interpreter = shutil.which(interpreter)
-        if not interpreter or not Path(interpreter).is_file():
-            raise FileNotFoundError("Camera Python interpreter not found; check --vision-python")
-        return [interpreter, "-u", str(self.folder / "delivery_vision.py"),
-                "--config", str(self.folder / "config.json"),
-                "--source", self.args.vision_source, "--target", self.args.vision_target,
-                "--output", VISION_JSON, "--preview", "/tmp/delivery_preview.jpg",
-                "--mask-preview", "/tmp/delivery_mask.jpg", "--web",
-                "--web-port", str(self.args.web_port)]
+    If a pickup position was calibrated (--calibrate-pickup), the detector's
+    own "aligned_for_pickup" flag decides. Otherwise fall back to a stable
+    single target within PICKUP_RANGE_M.
+    """
+    if state is None or not state.get("stable") or not state.get("target"):
+        return False
+    if state.get("pickup_calibrated"):
+        return bool(state.get("aligned_for_pickup"))
 
-    def start(self):
-        command = self.command()
-        self.previous_session = read_json(VISION_JSON).get("session_id")
-        self.started = time.monotonic()
-        print("Starting camera:", shlex.join(command), flush=True)
-        print("Camera log:", VISION_LOG, flush=True)
-        self.log = open(VISION_LOG, "w", buffering=1)
-        try:
-            self.proc = subprocess.Popen(command, cwd=str(self.folder), stdin=subprocess.DEVNULL,
-                                         stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
-        except BaseException:
-            self.log.close()
-            self.log = None
-            raise
-
-    def check_process(self):
-        if self.proc is None or self.proc.poll() is not None:
-            try:
-                tail = "\n".join(Path(VISION_LOG).read_text(errors="replace").splitlines()[-18:])
-            except OSError:
-                tail = "Camera log unavailable."
-            raise RuntimeError("Camera process exited.\n" + tail)
-
-    def same_run(self, state):
-        session = state.get("session_id")
-        stamp = state.get("captured_monotonic")
-        if (not isinstance(session, str) or not session or session == self.previous_session
-                or isinstance(stamp, bool) or not isinstance(stamp, (int, float))
-                or not math.isfinite(stamp) or stamp < self.started):
-            return False
-        if self.session is not None and session != self.session:
-            return False
-        return True
-
-    def wait_started(self, timeout=15):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.check_process()
-            state = read_json(VISION_JSON)
-            if self.same_run(state):
-                age = time.monotonic() - state["captured_monotonic"]
-                if (state.get("live_source") is True and not state.get("error")
-                        and state.get("target_name") == self.args.vision_target
-                        and isinstance(state.get("frame_id"), int) and state["frame_id"] > 0
-                        and 0 <= age <= self.max_age):
-                    self.session = state["session_id"]
-                    print(f"Camera is producing live frames. Viewer: http://scuttle-27:{self.args.web_port}", flush=True)
-                    return
-            time.sleep(0.05)
-        raise TimeoutError("No fresh frames from the new camera process. Check " + VISION_LOG)
-
-    def read(self):
-        self.check_process()
-        state, reason = self.reader(VISION_JSON, self.args.vision_target, self.max_age)
-        if state is None:
-            return None, reason
-        if not self.same_run(state):
-            return None, "different_camera_run"
-        if state.get("error"):
-            return None, "camera_error"
-        if self.profile["method"] == "aruco" and state["target"].get("marker_id") != self.profile["marker_id"]:
-            return None, "wrong_marker_id"
-        return state, "ok"
-
-    def close(self):
-        try:
-            if self.proc is not None and self.proc.poll() is None:
-                self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
-                    self.proc.wait(timeout=5)
-        finally:
-            if self.log is not None:
-                self.log.close()
+    distance = state["target"].get("distance")
+    if distance and distance.get("valid"):
+        return distance["range_m"] <= PICKUP_RANGE_M
+    return not REQUIRE_RANGE
 
 
-def pickup_decision(state, mode, range_limit):
-    if state is None:
-        return False, "waiting for one fresh, stable target"
-    if state["target"].get("clipped") is not False:
-        return False, "marker must be fully visible"
-    if mode == "presence":
-        return True, "marker present; operator must place object on the platform"
-    if mode == "aligned":
-        if state.get("pickup_calibrated") is not True:
-            return False, "pickup image position has not been calibrated"
-        return (state.get("aligned_for_pickup") is True, "checking calibrated pickup position")
-    distance = state["target"].get("distance") or {}
-    value = distance.get("range_m")
-    if (state.get("camera_calibrated") is not True or distance.get("valid") is not True
-            or isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or value <= 0):
-        return False, "valid calibrated camera-to-marker distance required"
-    return value <= range_limit, f"camera-to-marker distance {value:.3f} m; limit {range_limit:.3f} m"
-
-
-class ReadyStreak:
-    """Measure readiness across new frames, not repeated reads of one JSON file."""
-    def __init__(self, duration=STABLE_TIME_S, max_gap=0.4):
-        self.duration, self.max_gap = duration, max_gap
-        self.reset()
-
-    def reset(self):
-        self.first = self.last_stamp = self.last_frame = None
-        self.confirmed = False
-
-    def update(self, state, ready):
-        if not ready or state is None:
-            self.reset()
-            return False
-        stamp, frame_id = state["captured_monotonic"], state["frame_id"]
-        if isinstance(frame_id, bool) or not isinstance(frame_id, int) or frame_id <= 0:
-            self.reset()
-            return False
-        if frame_id == self.last_frame and stamp == self.last_stamp:
-            return self.confirmed
-        if self.last_stamp is not None and (frame_id <= self.last_frame
-                or not 0 < stamp - self.last_stamp <= self.max_gap):
-            self.reset()
-        if self.first is None:
-            self.first = stamp
-        self.last_stamp, self.last_frame = stamp, frame_id
-        self.confirmed = stamp - self.first >= self.duration
-        return self.confirmed
-
-
-def monitor(vision, args, wait_for_pickup=False):
-    gate = ReadyStreak(max_gap=vision.max_gap)
+def wait_for_object(proc):
+    """Block until the object has been ready for STABLE_TIME_S."""
+    print("Waiting for object on the platform...")
+    ready_since = None
     started = time.monotonic()
-    last_message, next_print = None, 0.0
+    last_print = 0.0
+
     while True:
-        if wait_for_pickup and time.monotonic() - started > args.detection_timeout:
-            raise TimeoutError("Timed out waiting for a stable pickup target")
-        state, reason = vision.read()
-        ready, why = pickup_decision(state, args.pickup_mode, args.pickup_range_m)
-        confirmed = gate.update(state, ready)
-        status = state["status"] if state else reason
-        label = "READY" if confirmed else "CONFIRMING" if ready else "HOLD"
-        message = f"Vision: {status} | pickup: {label} | {why}"
-        if message != last_message or time.monotonic() >= next_print:
-            print(message, flush=True)
-            last_message, next_print = message, time.monotonic() + 2
-        if confirmed and wait_for_pickup:
-            print("Pickup condition confirmed on consecutive fresh frames.", flush=True)
-            return
-        time.sleep(0.05)
+        if proc.poll() is not None:
+            try:
+                with open(VISION_LOG) as f:
+                    tail = "".join(f.readlines()[-15:])
+            except OSError:
+                tail = "(no log)"
+            raise RuntimeError("Vision process exited. Last log lines:\n" + tail)
+        if DETECTION_TIMEOUT_S and time.monotonic() - started > DETECTION_TIMEOUT_S:
+            raise TimeoutError("No object detected within timeout")
+
+        state = read_observation()
+        if object_ready(state):
+            if ready_since is None:
+                ready_since = time.monotonic()
+            elif time.monotonic() - ready_since >= STABLE_TIME_S:
+                print("Object detected and in range.")
+                return
+        else:
+            ready_since = None
+
+        if time.monotonic() - last_print > 2.0:
+            status = state["status"] if state else "no data"
+            print("  vision status:", status)
+            last_print = time.monotonic()
+        sleep(0.05)
 
 
-def cleanup_call(label, callback):
-    try:
-        callback()
-    except Exception as error:
-        print(f"Cleanup warning ({label}): {error}", file=sys.stderr, flush=True)
+# ---------------------------------------------------------------------
+# TURN IN PLACE
+# ---------------------------------------------------------------------
 
-
-def turn_in_place(path, enc):
-    print("Rotating 180 degrees", flush=True)
+def turn_in_place(angle=TURN_ANGLE, direction=TURN_DIRECTION):
+    """Rotate in place by 'angle' radians using the wheel encoders."""
+    print("Rotating", round(np.degrees(angle)), "degrees")
     path.shaft_old = enc.readShaftPositions()
-    path.x = path.y = path.theta = 0.0
-    last_theta, turned, started = path.theta, 0.0, time.monotonic()
-    try:
-        while True:
-            path.update_position()
-            turned += path.wrap_angle(path.theta - last_theta)
-            last_theta = path.theta
-            remaining = TURN_ANGLE - TURN_DIRECTION * turned
-            if remaining < TURN_TOLERANCE:
-                break
-            if time.monotonic() - started > TURN_TIMEOUT_S:
-                raise TimeoutError("180-degree turn timed out; aborting instead of starting the route")
-            speed = max(path.min_turn_velocity, min(path.turn_velocity, path.k_heading * remaining))
-            path.drive_smooth(0.0, TURN_DIRECTION * speed)
-            time.sleep(path.loop_time)
-    finally:
-        path.stop_robot()
-    time.sleep(0.5)
-    print(f"Turn complete ({math.degrees(turned):.1f} degrees)", flush=True)
+    path.x, path.y, path.theta = 0.0, 0.0, 0.0
+    last_theta = path.theta
+    turned = 0.0
+    started = time.monotonic()
+
+    while True:
+        path.update_position()
+        turned += path.wrap_angle(path.theta - last_theta)
+        last_theta = path.theta
+
+        remaining = angle - abs(turned)
+        if remaining < TURN_TOLERANCE:
+            break
+        if time.monotonic() - started > TURN_TIMEOUT_S:
+            print("Turn timed out - continuing")
+            break
+
+        speed = max(path.min_turn_velocity,
+                    min(path.turn_velocity, path.k_heading * remaining))
+        path.drive_smooth(0.0, direction * speed)
+        sleep(path.loop_time)
+
+    path.stop_robot()
+    sleep(0.5)
+    print("Turn complete (", round(np.degrees(abs(turned)), 1), "deg )")
 
 
-def drive_route(path, route, sensor):
+def drive_forward(distance_m=APPROACH_DISTANCE_M, speed=APPROACH_SPEED):
+    """Drive straight ahead by distance_m using the wheel encoders."""
+    print("Approaching object:", round(distance_m / 0.0254, 1), "in")
+    path.shaft_old = enc.readShaftPositions()
+    path.x, path.y, path.theta = 0.0, 0.0, 0.0
+    started = time.monotonic()
+
+    while True:
+        path.update_position()
+        if path.x >= distance_m:
+            break
+        if time.monotonic() - started > APPROACH_TIMEOUT_S:
+            print("Approach timed out - continuing")
+            break
+        path.drive_smooth(speed, 0.0)
+        sleep(path.loop_time)
+
+    path.stop_robot()
+    sleep(0.3)
+    print("Approach complete (", round(path.x / 0.0254, 1), "in )")
+
+
+def reset_frame():
+    """Make the current position/heading the new origin (0, 0, facing +x)."""
+    path.x, path.y, path.theta = 0.0, 0.0, 0.0
+    path.shaft_old = enc.readShaftPositions()
+
+
+# ---------------------------------------------------------------------
+# MISSION
+# ---------------------------------------------------------------------
+
+def drive_route(route, sensor):
     for name, x_goal, y_goal in route:
-        print(f"Driving to {name}: ({x_goal}, {y_goal})", flush=True)
+        print("\nDriving to", name, "at (", x_goal, ",", y_goal, ")")
         path.go_to_point(name, x_goal, y_goal, sensor)
 
 
-def run_mission(vision, args):
-    # Lazy imports ensure --vision-only never initializes motor/servo GPIO.
-    modules = {}
-    sensor = processor = None
+def main():
+    vision_proc = None
+    vision_log = None
+    sensor = None
+    lidar_proc = None
+
     try:
-        for name in ("servo", "buzzer", "L1_encoder", "L1_lidar", "L1_log", "L3_delivery_vic"):
-            modules[name] = importlib.import_module(name)
-        servo, buzzer = modules["servo"], modules["buzzer"]
-        enc, lidar, log = modules["L1_encoder"], modules["L1_lidar"], modules["L1_log"]
-        path = modules["L3_delivery_vic"]
-        path.stop_robot()
-        print("Opening gripper. Place the marked object on the platform.", flush=True)
+        # --- 1. Gripper open, ready for the object --------------------
+        print("Opening gripper...")
         servo.open_servo(smooth=False)
-        monitor(vision, args, wait_for_pickup=True)
-        print("Closing gripper...", flush=True)
+
+        # --- 2. Wait for the object -----------------------------------
+        vision_proc, vision_log = start_vision()
+        wait_for_object(vision_proc)
+        stop_vision(vision_proc, vision_log)      # free the camera and CPU
+        vision_proc = vision_log = None
+
+        # --- 3. Creep forward, then pick up ----------------------------
+        drive_forward()
+        print("Closing gripper on object...")
         servo.close_servo()
-        time.sleep(GRIP_SETTLE_S)
-        # Keep the camera and browser preview running throughout the mission.
+        sleep(GRIP_SETTLE_S)
+        # NOTE: do NOT call servo.release() here - it would drop the object.
+
+        # --- 4. LIDAR + start frame -----------------------------------
         sensor = lidar.Lidar()
+        print("Connecting to LIDAR...")
         sensor.connect()
-        processor = sensor.run()
-        time.sleep(2.0)
+        lidar_proc = sensor.run()
+        sleep(2.0)
         log.clear_file()
-        turn_in_place(path, enc)
-        # The original route's +x direction starts AFTER the 180-degree turn.
-        path.x = path.y = path.theta = 0.0
-        path.shaft_old = enc.readShaftPositions()
-        drive_route(path, path.points, sensor)
-        path.stop_robot()
-        print("Arrived at destination.", flush=True)
-        buzzer.play_song(buzzer.SONG)
-        servo.open_servo()
-        time.sleep(WAIT_AT_DESTINATION_S)
-        return_route = list(reversed(path.points[:-1])) + [["Start", 0.0, 0.0]]
-        drive_route(path, return_route, sensor)
-        path.stop_robot()
-        print("Mission complete.", flush=True)
-    finally:
-        path = modules.get("L3_delivery_vic")
-        if path is not None:
-            cleanup_call("motors", path.stop_robot)
-        # Release the servo/buzzer before a possibly slow LIDAR shutdown.
-        for name in ("servo", "buzzer"):
-            if name in modules:
-                cleanup_call(name, modules[name].cleanup)
-        if processor is not None:
-            cleanup_call("LIDAR", lambda: sensor.kill(processor))
-        elif sensor is not None and hasattr(sensor, "lidar"):
-            cleanup_call("LIDAR socket", sensor.lidar.close)
 
+        # --- 5. Rotate 180, then make "forward" the new +x direction ---
+        turn_in_place()
+        reset_frame()
 
-def main(argv=None):
-    args = parse_args(argv)
-    vision = None
-    try:
-        folder = resolve_vision_dir(args.vision_dir)
-        vision = VisionRunner(args, folder)
-        print(f"Target: {args.vision_target}; method: {vision.profile['method']}; pickup mode: {args.pickup_mode}", flush=True)
-        if args.vision_only:
-            print("CAMERA-ONLY TEST: robot hardware modules will not be imported. Ctrl+C to stop.", flush=True)
-        elif args.pickup_mode == "presence":
-            print("PLATFORM MODE: place the object in the claws before presenting its marker.", flush=True)
-        vision.start()
-        vision.wait_started()
-        if args.vision_only:
-            monitor(vision, args)
-        else:
-            run_mission(vision, args)
-        return 0
+        # --- 6. Outbound route ----------------------------------------
+        print("Starting delivery route.")
+        drive_route(path.points, sensor)
+
+        # --- 7. Arrival: buzzer, release, wait ------------------------
+        path.stop_robot()
+        print("Arrived at destination.")
+        buzzer.play_song(buzzer.SONG)       # delivery tune on the music buzzer (GPIO16)
+        if RELEASE_AT_DESTINATION:
+            servo.open_servo()
+        print("Waiting", WAIT_AT_DESTINATION_S, "seconds...")
+        sleep(WAIT_AT_DESTINATION_S)
+
+        # --- 8. Return: back through the same waypoints to start -------
+        return_route = list(reversed(path.points[:-1])) + [["Start", APPROACH_DISTANCE_M, 0.0]]
+        print("Returning to start.")
+        drive_route(return_route, sensor)
+
+        path.stop_robot()
+        print("\nMission complete.")
+
     except KeyboardInterrupt:
-        print("Stopping mission and camera...", flush=True)
-        return 130
-    except Exception:
-        traceback.print_exc()
-        return 1
+        print("\nKeyboard interrupt. Stopping SCUTTLE.")
+
     finally:
-        if vision is not None:
-            cleanup_call("camera", vision.close)
-
-
-def terminate(signum, frame):
-    raise KeyboardInterrupt
+        path.stop_robot()
+        stop_vision(vision_proc, vision_log)
+        if lidar_proc is not None:
+            sensor.kill(lidar_proc)
+        servo.cleanup()
+        buzzer.cleanup()
+        print("Everything shut down.")
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, terminate)
-    sys.exit(main())
+    main()
