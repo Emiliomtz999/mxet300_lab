@@ -116,14 +116,13 @@ def aruco_dictionary(name):
 
 
 class Detector:
-    """Find target candidates; report other ArUco IDs as observations only."""
+    """Find every candidate for the requested appearance or marker ID."""
     def __init__(self, config, target_name, calibration=None):
         validate_config(config)
         self.config = deepcopy(config)
         self.target_name = target_name
         self.profile = self.config["profiles"][target_name]
         self.calibration = calibration
-        self.observed_markers = []
         self.aruco = None
         if self.profile["method"] == "aruco":
             dictionary = aruco_dictionary(self.profile["dictionary"])
@@ -180,9 +179,8 @@ class Detector:
         }
 
     def detect(self, frame, source_size=None):
-        """Return target candidates only; observed_markers records this frame's IDs."""
+        """Return (candidates, debug_mask). Only the requested profile is matched."""
         profile = self.profile
-        self.observed_markers = []
         candidates = []
         mask = None
         if profile["method"] == "color":
@@ -202,24 +200,10 @@ class Detector:
                 corners, ids, _ = cv2.aruco.detectMarkers(frame, self.aruco)
             if ids is not None:
                 for points, marker_id in zip(corners, ids.flatten()):
-                    marker_id = int(marker_id)
-                    corner_points = points.reshape(4, 2).astype(np.float32)
-                    x, y, w, h = cv2.boundingRect(corner_points)
-                    observation = {
-                        "marker_id": marker_id,
-                        "dictionary": profile["dictionary"],
-                        "corners_px": corner_points.tolist(),
-                        "bbox_px": [x, y, w, h],
-                        "center_px": corner_points.mean(axis=0).tolist(),
-                        "is_target_id": marker_id == profile["marker_id"],
-                        "accepted_target": False,
-                    }
-                    self.observed_markers.append(observation)
                     if int(marker_id) == profile["marker_id"]:
                         contour = points.reshape(-1, 1, 2).astype(np.float32)
                         candidate = self._candidate(contour, frame.shape, int(marker_id))
                         if candidate is not None:
-                            observation["accepted_target"] = True
                             candidate["corners_px"] = points.reshape(4, 2).tolist()
                             candidate["distance"] = estimate_range(
                                 points, profile.get("marker_length_m"), self.calibration,
@@ -249,21 +233,14 @@ class Tracker:
                 "stable": False, "stable_frames": 0, "alignment_frames": 0,
                 "ambiguous": False, "target_candidate_count": 0, "target": None,
                 "pickup_calibrated": self.detector.profile.get("pickup") is not None,
-                "aligned_for_pickup": False, "candidates": [],
-                "observed_markers": [], "observed_marker_ids": []}
+                "aligned_for_pickup": False, "candidates": []}
 
     def update(self, frame, captured_monotonic, source_size=None):
         candidates, mask = self.detector.detect(frame, source_size)
-        # Auxiliary observations never enter candidates or the pickup state machine.
-        observations = {
-            "observed_markers": deepcopy(self.detector.observed_markers),
-            "observed_marker_ids": sorted({m["marker_id"] for m in self.detector.observed_markers}),
-        }
         if len(candidates) != 1:
             state = self.empty("ambiguous" if candidates else "target_lost")
             state.update(ambiguous=len(candidates) > 1,
                          target_candidate_count=len(candidates), candidates=candidates)
-            state.update(observations)
             return state, mask
         target = candidates[0]
         continuous = False
@@ -301,33 +278,16 @@ class Tracker:
                  "target_candidate_count": 1, "target": target,
                  "pickup_calibrated": pickup is not None,
                  "aligned_for_pickup": aligned, "candidates": candidates}
-        state.update(observations)
         return state, mask
 
 
 def annotate(frame, state):
     output = frame.copy()
-    for marker in state.get("observed_markers", []):
-        if marker["accepted_target"]:
-            continue  # Existing target rendering below keeps its tracking colors.
-        points = np.rint(marker["corners_px"]).astype(np.int32).reshape(-1, 1, 2)
-        color = (160, 160, 160) if marker["is_target_id"] else (255, 180, 0)
-        cv2.polylines(output, [points], True, color, 2)
-        x, y, _, _ = marker["bbox_px"]
-        label = f'ID {marker["marker_id"]}: ' + ("filtered" if marker["is_target_id"] else "observed")
-        origin = (max(0, x), max(12, y - 6))
-        cv2.putText(output, label, origin, cv2.FONT_HERSHEY_SIMPLEX, .4, (0, 0, 0), 3)
-        cv2.putText(output, label, origin, cv2.FONT_HERSHEY_SIMPLEX, .4, color, 1)
     for target in state["candidates"]:
         x, y, w, h = target["bbox_px"]
         color = (0, 180, 255) if state["ambiguous"] else (0, 255, 0)
         cv2.rectangle(output, (x, y), (x + w - 1, y + h - 1), color, 2)
         cv2.circle(output, tuple(round(v) for v in target["center_px"]), 3, color, -1)
-        if target.get("marker_id") is not None:
-            label = f'ID {target["marker_id"]}: target'
-            origin = (max(0, x), max(12, y - 6))
-            cv2.putText(output, label, origin, cv2.FONT_HERSHEY_SIMPLEX, .4, (0, 0, 0), 3)
-            cv2.putText(output, label, origin, cv2.FONT_HERSHEY_SIMPLEX, .4, color, 1)
     text = f'{state["target_name"]}: {state["status"]}'
     cv2.putText(output, text, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3)
     cv2.putText(output, text, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
