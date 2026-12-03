@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "3.0-calibrated-marker-range"
+VERSION = "3.1-multi-marker"
 if __name__ == "__main__":
     print(f"Delivery vision {VERSION}\nFile: {Path(__file__).resolve()}\nPython: {sys.executable}", flush=True)
 
@@ -220,6 +220,7 @@ def run(args):
             capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # Backend may ignore this request.
         print(f"Tracking {args.target!r}; Ctrl-C or q to stop. Leave this terminal running.", flush=True)
         previous_status = None
+        previous_ids = None
         next_log = 0.0
         started = time.monotonic()
         while args.max_frames is None or sequence < args.max_frames:
@@ -248,15 +249,19 @@ def run(args):
                 if time.monotonic() - stamp > config["max_frame_age_s"]:
                     state = tracker.empty("frame_timeout")
             state = publish(state, stamp, unix)
-            if state["status"] != previous_status or time.monotonic() >= next_log:
+            observed_ids = state.get("observed_marker_ids", [])
+            if (state["status"] != previous_status or observed_ids != previous_ids
+                    or time.monotonic() >= next_log):
                 distance = (state.get("target") or {}).get("distance")
                 range_text = ""
                 if distance:
                     range_text = (f"; range={distance['range_m']:.3f} m; depth={distance['depth_m']:.3f} m"
                                   if distance["valid"] and state["stable"]
                                   else "; range unavailable: " + (distance["reason"] if not distance["valid"] else "acquiring"))
-                print(f'Frame {sequence}: {state["status"]}; matches={state["target_candidate_count"]}; stable={state["stable"]}; live={live}{range_text}', flush=True)
+                marker_text = f'; seen_ids={observed_ids}' if tracker.detector.profile["method"] == "aruco" else ""
+                print(f'Frame {sequence}: {state["status"]}; matches={state["target_candidate_count"]}; stable={state["stable"]}; live={live}{marker_text}{range_text}', flush=True)
                 previous_status = state["status"]
+                previous_ids = observed_ids
                 next_log = time.monotonic() + 2
             if args.show or args.preview or args.mask_preview or viewer:
                 overlay = render(frame, state, mask)
